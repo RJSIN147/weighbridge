@@ -7,3 +7,4 @@ __pycache__/
 .weighbridge/
 dist/
 .deepeval/
+.mypy_cache/

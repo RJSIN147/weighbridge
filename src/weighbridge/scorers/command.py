@@ -1,0 +1,40 @@
+"""Score with a command: JSON in on stdin, `{"score": 0..1, "reason": "..."}` out."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from ..config import Case, CommandScorer, ConfigError
+from ..process import ProcessGroup
+from ..protocol import AgentResult
+from . import ScoreFunction, ScorerUnavailable
+
+
+def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup) -> ScoreFunction:
+    def score(case: Case, result: AgentResult) -> tuple[float, str]:
+        request = json.dumps(
+            {
+                "case": case.model_dump(by_alias=True),
+                "result": result.model_dump(exclude={"error", "usage"}),
+            }
+        )
+        done = processes.run(
+            settings.command, cwd=root, stdin=request, timeout=settings.timeout_seconds
+        )
+        if done.timed_out:
+            raise ScorerUnavailable(f"the scorer took over {settings.timeout_seconds:g}s")
+        if done.code:
+            raise ConfigError(
+                f"the scorer failed on case {case.id}:\n{done.stderr.strip()[-2000:]}"
+            )
+        try:
+            reply = json.loads(done.stdout.strip().splitlines()[-1])
+            value, reason = float(reply["score"]), str(reply.get("reason", ""))
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            raise ConfigError(f"the scorer's reply for case {case.id} isn't valid") from error
+        if not 0 <= value <= 1:
+            raise ConfigError(f"the scorer gave case {case.id} {value}, not a score from 0 to 1")
+        return value, reason
+
+    return score
