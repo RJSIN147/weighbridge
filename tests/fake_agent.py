@@ -1,0 +1,46 @@
+"""An agent whose behaviour is set by `behaviour.json` next to it. Makes no model calls."""
+
+import json
+import os
+import random
+import sys
+import time
+from pathlib import Path
+
+request = json.load(sys.stdin)
+here = Path.cwd()
+plan = json.loads((here / "behaviour.json").read_text())
+case, number = request["case"], request["round"]
+plan = {**plan, **plan.get("cases", {}).get(case, {})}
+
+calls = here / "calls.log"
+with calls.open("a") as log:
+    log.write(f"{case} {number}\n")
+
+if plan.get("sleep"):
+    time.sleep(plan["sleep"])
+if plan.get("crash"):
+    sys.exit("boom: the model name is wrong")
+if plan.get("outages"):
+    seen = sum(line.startswith(f"{case} {number}\n") for line in calls.read_text().splitlines(True))
+    if seen <= plan["outages"]:
+        error = {"message": "over limit", "retryable": True, "retry_after": plan["retry_after"]}
+        print(json.dumps({"error": error}))
+        sys.exit()
+
+rng = random.Random(f"{plan.get('seed', 0)}:{case}:{number}")
+good = rng.random() < plan.get("rate", 1.0)
+workdir = Path(request["workdir"])
+(workdir / "answer.txt").write_text("right" if good else "wrong")
+actions = plan.get("actions", ["lookup"])
+print("some logging first")
+print(
+    json.dumps(
+        {
+            "output": f"right {os.environ.get('LEAK', '')}" if good else "wrong ``` @everyone",
+            "actions": [{"tool": tool, "args": {"case": case}} for tool in actions],
+            "state": {"files": sorted(p.name for p in workdir.iterdir())},
+            "usage": {"requests": 1, "input_tokens": 80, "output_tokens": 20},
+        }
+    )
+)

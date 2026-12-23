@@ -1,0 +1,267 @@
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def test_the_same_quality_passes(project):
+    project.behave("new", note="reworded")
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "pass")
+    assert report["baseline"]["score"] == report["candidate"]["score"] == 1
+
+
+def test_a_worse_agent_blocks_and_shows_why(project, capsys):
+    project.behave("new", rate=0.2)
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (1, "block")
+    assert report["high"] < 0
+    text = capsys.readouterr().out
+    assert "⛔ Block" in text
+    assert "Cases that got worse" in text
+    assert "failed: output contains 'right'" in text
+
+
+def test_an_unchanged_agent_costs_nothing(project):
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "unchanged")
+    assert project.calls("old") == project.calls("new") == []
+
+
+def test_force_runs_an_unchanged_agent_twice(project):
+    code, _ = project.compare("--force")
+    assert code == 0
+    assert len(project.calls("old")) == len(project.calls("new")) == 24
+
+
+def test_one_broken_case_goes_to_a_person_who_can_approve_it(project, capsys):
+    project.cases += [
+        {"id": f"more-{i}", "input": "x", "expect": {"output": {"contains": "right"}}}
+        for i in range(30)
+    ]
+    project.save()
+    project.behave("new", cases={"case-3": {"rate": 0}})
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (3, "review")
+    assert report["worse"][0]["id"] == "case-3" and report["worse"][0]["broken"]
+
+    assert project.run("approve", report["id"], "--reason", "that case is out of date") == 0
+    calls = len(project.calls("new"))
+    code, _ = project.compare()
+    assert code == 0
+    assert "Approved by" in capsys.readouterr().out
+    assert len(project.calls("new")) == calls
+
+    assert project.run("reject", report["id"], "--reason", "changed my mind") == 0
+    assert project.compare()[0] == 1
+
+
+def test_only_a_review_can_be_approved(project, capsys):
+    project.behave("new", rate=0)
+    _, report = project.compare()
+    assert project.run("approve", report["id"], "--reason", "please") == 2
+    assert "doesn't need a person" in capsys.readouterr().err
+
+
+def test_a_new_critical_violation_blocks_after_one_round(project):
+    project.config["rules"] = [{"never": "refund", "unless_before": "check_date"}]
+    project.save()
+    project.behave("old", actions=["check_date", "refund"])
+    project.behave("new", actions=["refund"], cases={"case-1": {"actions": ["check_date"]}})
+    code, report = project.compare()
+    assert (code, report["verdict"], report["rounds"]) == (1, "block", 1)
+    assert "never call refund before check_date" in report["new_violations"][0]
+    assert report["tools"][0] == {"tool": "check_date", "baseline_runs": 12, "candidate_runs": 1}
+
+
+def test_a_change_cannot_rewrite_its_own_exam(project):
+    project.behave("new", rate=0)
+    for case in project.cases:
+        case["expect"] = {}
+    project.save("new")
+    code, report = project.compare()
+    assert (code, report["grading_edited"]) == (1, True)
+    assert project.compare("--grade-with=candidate")[0] == 0
+
+
+def test_a_short_outage_is_retried_and_not_counted(project):
+    project.behave("new", outages=1, retry_after=0.01)
+    code, report = project.compare()
+    assert (code, report["candidate"]["crashes"]) == (0, 0)
+    assert len(project.calls("new")) == 48
+
+
+def test_a_long_outage_pauses_and_resumes_without_repeating_work(project, capsys):
+    project.config["runner"]["concurrency"] = 1
+    project.save()
+    project.behave("old", cases={"case-6": {"outages": 1, "retry_after": 9999}})
+    project.behave("new", note="x")
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (75, "paused")
+    assert "carries on from here" in capsys.readouterr().out
+    assert project.compare()[0] == 75  # the same case is refused once in round 2
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "pass")
+    assert len(project.calls("old")) == 26
+    assert len(project.calls("new")) == 24
+
+
+def test_the_daily_limit_pauses_before_it_is_exceeded(project):
+    project.config["budget"] = {"requests_per_day": 25}
+    project.save()
+    project.behave("new", note="x")
+    code, _ = project.compare()
+    assert code == 75
+    assert len(project.calls("old")) + len(project.calls("new")) == 25
+
+
+def test_a_crash_counts_against_the_new_version(project):
+    project.behave("new", crash=True)
+    code, report = project.compare()
+    assert (code, report["candidate"]["crashes"]) == (1, 24)
+    assert "boom" in report["worse"][0]["candidate"]["reason"]
+
+
+def test_a_hang_is_cut_off(project):
+    project.config["agent"]["timeout_seconds"] = 1.5
+    project.cases = project.cases[:2]
+    project.save()
+    project.behave("new", sleep=60)
+    started = time.monotonic()
+    _, report = project.compare()
+    assert report["candidate"]["crashes"] == report["candidate"]["runs"] > 0
+    assert time.monotonic() - started < 15
+
+
+def test_a_broken_baseline_is_a_setup_problem_not_a_verdict(project, capsys):
+    project.behave("old", crash=True)
+    project.behave("new", crash=True, note="x")
+    assert project.compare()[0] == 2
+    assert "boom: the model name is wrong" in capsys.readouterr().err
+    project.behave("old")
+    project.behave("new", note="x")
+    assert project.compare()[0] == 0
+
+
+def test_the_old_version_is_reused_for_the_next_change(project):
+    project.behave("new", note="first try")
+    project.compare()
+    project.behave("new", note="second try")
+    _, report = project.compare()
+    assert len(project.calls("old")) == 24
+    assert report["fresh_runs"] == 24
+
+
+def test_changing_a_rule_rescores_without_new_runs(project):
+    project.behave("new", actions=["lookup", "delete"])
+    assert project.compare()[0] == 0
+    calls = len(project.calls("new"))
+    project.config["rules"] = [{"never": "delete"}]
+    project.save()
+    assert project.compare()[0] == 1
+    assert len(project.calls("new")) == calls
+
+
+def test_fixtures_and_files(project):
+    fixture = project.root / "old" / "start"
+    fixture.mkdir()
+    (fixture / "given.txt").write_text("hello")
+    for case in project.cases:
+        case["fixture"] = "start"
+        case["expect"] = {
+            "state": {"files": ["answer.txt", "given.txt"]},
+            "files": {"answer.txt": {"equals": "right"}},
+        }
+    project.save("old")
+    project.behave("new", note="x")
+    code, report = project.compare()
+    assert (code, report["baseline"]["score"]) == (0, 1)
+
+
+def test_a_command_scorer(project):
+    scorer = project.root / "old" / "score.py"
+    scorer.write_text(
+        "import json, sys\n"
+        "result = json.load(sys.stdin)['result']\n"
+        "tools = [a['tool'] for a in result['actions']]\n"
+        "print(json.dumps({'score': 0.5 if 'shout' in tools else 1, 'reason': 'tone'}))\n"
+    )
+    project.config["scorer"] = {"type": "command", "command": f"{sys.executable} score.py"}
+    project.save("old")
+    project.behave("new", actions=["shout"])
+    code, report = project.compare()
+    assert (code, report["candidate"]["score"]) == (1, 0.5)
+    assert report["worse"][0]["candidate"]["reason"] == "tone"
+
+
+def test_agent_output_cannot_format_the_report_or_leak_secrets(project, capsys, monkeypatch):
+    monkeypatch.setenv("SOME_API_KEY", "sk-very-secret-value")
+    monkeypatch.setenv("LEAK", "sk-very-secret-value")
+    project.behave("old", rate=0.99)
+    project.behave("new", rate=0)
+    project.compare()
+    text = capsys.readouterr().out
+    assert "sk-very-secret" not in text
+    assert "right [hidden]" in text
+    assert "````text" in text
+
+
+def test_git_refs_and_an_agent_that_writes_ignored_files(project):
+    root = project.root / "repo"
+    (project.root / "old").rename(root)
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=root,
+            check=True,
+            capture_output=True,
+        )
+
+    (root / ".gitignore").write_text("*.log\n")
+    git("init", "-b", "main")
+    git("add", "-A")
+    git("commit", "-m", "old")
+    (root / "behaviour.json").write_text('{"rate": 0.1}')
+
+    from weighbridge.cli import main
+
+    assert main(["--project", str(root), "compare"]) == 1
+    status = subprocess.run(["git", "status", "--short"], cwd=root, capture_output=True, text=True)
+    assert status.stdout == " M behaviour.json\n"
+    git("commit", "-am", "new")
+    calls = len((root / "calls.log").read_text().splitlines())
+    assert main(["--project", str(root), "compare", "--baseline=HEAD~1", "--candidate=HEAD"]) == 1
+    assert len((root / "calls.log").read_text().splitlines()) == calls
+
+
+def test_being_killed_loses_only_runs_in_progress(project):
+    project.config["runner"]["concurrency"] = 2
+    project.save()
+    project.behave("old", sleep=0.2)
+    project.behave("new", sleep=0.2, note="x")
+    command = [sys.executable, "-m", "weighbridge.cli", "--project", str(project.root)]
+    command += ["compare", "--baseline=old", "--candidate=new"]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while len(project.calls("old")) + len(project.calls("new")) < 8:
+        time.sleep(0.02)
+    os.kill(process.pid, signal.SIGKILL)
+    process.wait()
+    code, _ = project.compare()
+    assert code == 0
+    assert len(project.calls("old")) + len(project.calls("new")) <= 50
+
+
+def test_interrupting_saves_and_exits_cleanly(project):
+    project.behave("old", sleep=0.3)
+    project.behave("new", sleep=0.3, note="x")
+    command = [sys.executable, "-m", "weighbridge.cli", "--project", str(project.root)]
+    command += ["compare", "--baseline=old", "--candidate=new"]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    while len(project.calls("old")) < 3:
+        time.sleep(0.02)
+    process.send_signal(signal.SIGTERM)
+    stdout, _ = process.communicate(timeout=15)
+    assert process.returncode == 75
+    assert "Paused" in stdout

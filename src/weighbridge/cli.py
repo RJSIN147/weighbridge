@@ -1,0 +1,312 @@
+"""The `weighbridge` command."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
+from .decide import Decision, Verdict
+from .evidence import Report, build_report, unchanged_report
+from .report import points, render
+from .runner import Comparison
+from .store import PersonDecision, Store
+from .versions import Version, data_folder, resolve
+
+EXIT_CODES = {"pass": 0, "unchanged": 0, "block": 1, "review": 3, "paused": 75}
+EXIT_PROBLEM = 2
+
+STARTER_CONFIG = """\
+version: 1
+
+agent:
+  command: python agent.py    # reads JSON on stdin, prints JSON on its last line
+  paths: [agent.py]           # files that make up the agent
+
+cases: cases.yaml
+
+rules: []                     # rules that apply to every case
+
+limits:
+  max_drop: 0.10              # the biggest drop in score you can accept
+  max_rounds: 5
+"""
+
+STARTER_CASES = """\
+- id: example
+  input: What is your refund window?
+  expect:
+    output:
+      contains: 30 days
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        return int(args.run(args))
+    except ConfigError as error:
+        print(f"weighbridge: {error}", file=sys.stderr)
+        return EXIT_PROBLEM
+    except KeyboardInterrupt:
+        return EXIT_CODES["paused"]
+
+
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="weighbridge",
+        description="Compare two versions of an AI agent and say pass, block, or ask a person.",
+        epilog="Exit codes: 0 pass, 1 block, 2 a problem to fix, 3 needs a person, 75 paused.",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument(
+        "--project", type=Path, default=Path("."), help=f"folder containing {CONFIG_NAME}"
+    )
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    init = commands.add_parser("init", help="write starter files")
+    init.set_defaults(run=_init)
+
+    check = commands.add_parser("check", help="check the config and cases without running anything")
+    check.set_defaults(run=_check)
+
+    compare = commands.add_parser("compare", help="compare two versions of the agent")
+    compare.add_argument("--baseline", default="main", help="old version: git ref or folder")
+    compare.add_argument("--candidate", default=".", help="new version: git ref or folder")
+    compare.add_argument(
+        "--grade-with",
+        choices=["baseline", "candidate"],
+        default="baseline",
+        help="whose cases, rules, scorer and limits to use (default: baseline)",
+    )
+    compare.add_argument("--force", action="store_true", help="run even if the agent is unchanged")
+    compare.add_argument("--markdown", type=Path, help="also write the report to this file")
+    compare.add_argument("--json", type=Path, help="also write the report as JSON to this file")
+    compare.add_argument(
+        "--github", action="store_true", help="post the result on the pull request"
+    )
+    compare.set_defaults(run=_compare)
+
+    history = commands.add_parser("history", help="list recent comparisons")
+    history.set_defaults(run=_history)
+
+    show = commands.add_parser("show", help="show a saved comparison")
+    show.add_argument("id", nargs="?", default="", help="its id, or the start of it")
+    show.set_defaults(run=_show)
+
+    for name, approved in (("approve", True), ("reject", False)):
+        decide = commands.add_parser(name, help=f"{name} a comparison that needs a person")
+        decide.add_argument("id")
+        decide.add_argument("--reason", required=True)
+        decide.set_defaults(run=_decide, approved=approved)
+
+    answer = commands.add_parser(
+        "github-decision", help="act on a /weighbridge comment (for use in GitHub Actions)"
+    )
+    answer.set_defaults(run=_github_decision)
+    return parser
+
+
+def _init(args: argparse.Namespace) -> int:
+    for name, text in ((CONFIG_NAME, STARTER_CONFIG), ("cases.yaml", STARTER_CASES)):
+        path = args.project / name
+        if path.exists():
+            print(f"{path} already exists, left alone")
+        else:
+            path.write_text(text)
+            print(f"wrote {path}")
+    return 0
+
+
+def _check(args: argparse.Namespace) -> int:
+    suite = load_suite(args.project.resolve())
+    limits = suite.config.limits
+    most = len(suite.cases) * limits.max_rounds * 2
+    print(f"{len(suite.cases)} cases, up to {limits.max_rounds} rounds: at most {most} agent runs")
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    project = args.project.resolve()
+    _load_env_file(project)
+    own = load_config(project) if (project / CONFIG_NAME).exists() else None
+    baseline = resolve(args.baseline, project, own.agent if own else None)
+    candidate = resolve(args.candidate, project, baseline.agent)
+    suite, grading_edited = _choose_suite(baseline, candidate, args.grade_with)
+    data = data_folder(project)
+    store = Store(data / "weighbridge.db")
+    try:
+        if baseline.fingerprint == candidate.fingerprint and not args.force:
+            report = unchanged_report(suite, baseline, candidate, grading_edited=grading_edited)
+        else:
+            print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
+            outcome = Comparison(
+                suite, baseline, candidate, store, data, on_round=_print_round, on_run=_print_run
+            ).run()
+            report = build_report(
+                suite, baseline, candidate, outcome, grading_edited=grading_edited
+            )
+        store.save_comparison(report.id, report.verdict, report.model_dump_json())
+        decision = store.last_decision(report.id)
+        text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
+        print(text)
+        if args.markdown:
+            args.markdown.write_text(text)
+        if args.json:
+            args.json.write_text(report.model_dump_json(indent=2) + "\n")
+        if args.github:
+            from .github import publish
+
+            publish(report)
+        return _exit_code(report, decision)
+    finally:
+        store.close()
+
+
+def _choose_suite(baseline: Version, candidate: Version, grade_with: str) -> tuple[Suite, bool]:
+    """Judge with the old version's cases, so a change can't rewrite its own exam."""
+    old = load_suite(baseline.root) if (baseline.root / CONFIG_NAME).exists() else None
+    if old is None or grade_with == "candidate":
+        return load_suite(candidate.root), False
+    if not (candidate.root / CONFIG_NAME).exists():
+        return old, True
+    try:
+        edited = load_suite(candidate.root).grading_hash() != old.grading_hash()
+    except ConfigError as error:
+        print(f"weighbridge: the new version's own files have a problem: {error}", file=sys.stderr)
+        edited = True
+    return old, edited
+
+
+def _exit_code(report: Report, decision: PersonDecision | None) -> int:
+    if report.verdict == "review" and decision is not None:
+        return 0 if decision.approved else 1
+    return EXIT_CODES[report.verdict]
+
+
+def _how_to_decide(report: Report) -> str:
+    return (
+        f'Run `weighbridge approve {report.id} --reason "..."`'
+        f' or `weighbridge reject {report.id} --reason "..."`.'
+    )
+
+
+def _print_round(number: int, decision: Decision) -> None:
+    state = "not clear yet" if decision.verdict == Verdict.CONTINUE else decision.verdict.value
+    print(
+        f"\rRound {number}: {points(decision.low)} to {points(decision.high)}, {state}",
+        file=sys.stderr,
+    )
+
+
+def _print_run(done: int, total: int) -> None:
+    if sys.stderr.isatty():
+        print(f"\r  {done} of {total} runs ", end="", file=sys.stderr, flush=True)
+
+
+def _open_store(project: Path) -> Store:
+    path = project.resolve() / ".weighbridge" / "weighbridge.db"
+    if not path.exists():
+        raise ConfigError("nothing has been compared here yet")
+    return Store(path)
+
+
+def _find(store: Store, prefix: str) -> Report:
+    found = store.find_comparisons(prefix, limit=2 if prefix else 1)
+    if not found:
+        raise ConfigError(
+            f"no comparison starts with {prefix!r}" if prefix else "no comparisons yet"
+        )
+    if len(found) > 1:
+        raise ConfigError(f"more than one comparison starts with {prefix!r}")
+    return Report.model_validate_json(found[0][2])
+
+
+def _history(args: argparse.Namespace) -> int:
+    store = _open_store(args.project)
+    try:
+        for id, created, text in store.find_comparisons():
+            report = Report.model_validate_json(text)
+            decision = store.last_decision(id)
+            verdict: str = report.verdict
+            if decision:
+                verdict = "approved" if decision.approved else "rejected"
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(created))
+            print(f"{id}  {when}  {verdict:<9}  {report.baseline.label} → {report.candidate.label}")
+    finally:
+        store.close()
+    return 0
+
+
+def _show(args: argparse.Namespace) -> int:
+    store = _open_store(args.project)
+    try:
+        report = _find(store, args.id)
+        decision = store.last_decision(report.id)
+        print(render(report, decision=decision, how_to_decide=_how_to_decide(report)))
+    finally:
+        store.close()
+    return 0
+
+
+def _decide(args: argparse.Namespace) -> int:
+    if not args.reason.strip():
+        raise ConfigError("give a reason, so others can see why")
+    store = _open_store(args.project)
+    try:
+        report = _find(store, args.id)
+        if report.verdict != "review":
+            raise ConfigError(f"{report.id} doesn't need a person: its verdict is {report.verdict}")
+        store.add_decision(report.id, args.approved, _person(), args.reason.strip())
+        print(f"{'Approved' if args.approved else 'Rejected'} {report.id}")
+    finally:
+        store.close()
+    return 0
+
+
+def _person() -> str:
+    done = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True)
+    return done.stdout.strip() or getpass.getuser()
+
+
+def _github_decision(args: argparse.Namespace) -> int:
+    from .github import handle_comment
+
+    project = args.project.resolve()
+    allow_author = (
+        load_config(project).github.allow_author_decision
+        if (project / CONFIG_NAME).exists()
+        else False
+    )
+    print(handle_comment(allow_author=allow_author))
+    return 0
+
+
+def _load_env_file(project: Path) -> None:
+    """Load the nearest `.env`, without replacing anything already set."""
+    for folder in (project, *project.parents):
+        path = folder / ".env"
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                name, equals, value = line.strip().removeprefix("export ").partition("=")
+                if equals and name.isidentifier():
+                    os.environ.setdefault(name, value.strip().strip("'\""))
+            return
+        if (folder / ".git").exists():
+            return
+
+
+if __name__ == "__main__":
+    sys.exit(main())
