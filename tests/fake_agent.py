@@ -24,7 +24,11 @@ if plan.get("crash"):
 if plan.get("outages"):
     seen = sum(line.startswith(f"{case} {number}\n") for line in calls.read_text().splitlines(True))
     if seen <= plan["outages"]:
-        error = {"message": "over limit", "retryable": True, "retry_after": plan["retry_after"]}
+        error = {
+            "message": plan.get("message", "over limit"),
+            "retryable": True,
+            "retry_after": plan["retry_after"],
+        }
         print(json.dumps({"error": error}))
         sys.exit()
 
@@ -33,6 +37,8 @@ good = rng.random() < plan.get("rate", 1.0)
 workdir = Path(request["workdir"])
 (workdir / "answer.txt").write_text("right" if good else "wrong")
 actions = plan.get("actions", ["lookup"])
+if plan.get("only_round", number) != number:
+    actions = ["lookup"]
 print("some logging first")
 print(
     json.dumps(

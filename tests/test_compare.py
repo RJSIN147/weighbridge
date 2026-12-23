@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import subprocess
@@ -90,6 +91,27 @@ def test_a_short_outage_is_retried_and_not_counted(project):
     code, report = project.compare()
     assert (code, report["candidate"]["crashes"]) == (0, 0)
     assert len(project.calls("new")) == 48
+
+
+def test_provider_errors_do_not_reveal_the_account(project, capsys):
+    message = "limit reached in organization org_01abcdefghijklmnopqrst"
+    project.behave("new", outages=1, retry_after=9999, message=message)
+    assert project.compare()[0] == 75
+    assert "01abcdef" not in capsys.readouterr().out
+
+
+def test_being_told_to_wait_many_times_does_not_use_up_retries(project):
+    project.behave("new", outages=6, retry_after=0.01)
+    assert project.compare()[0] == 0
+
+
+def test_one_violation_is_not_enough_to_block(project):
+    project.config["rules"] = [{"never": "refund"}]
+    project.save()
+    project.behave("new", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
+    code, report = project.compare()
+    assert (code, report["verdict"], report["rounds"]) == (3, "review", 3)
+    assert "broke a critical rule in one run" in report["reason"]
 
 
 def test_a_long_outage_pauses_and_resumes_without_repeating_work(project, capsys):
@@ -196,13 +218,14 @@ def test_a_command_scorer(project):
 
 
 def test_agent_output_cannot_format_the_report_or_leak_secrets(project, capsys, monkeypatch):
-    monkeypatch.setenv("SOME_API_KEY", "sk-very-secret-value")
-    monkeypatch.setenv("LEAK", "sk-very-secret-value")
+    monkeypatch.setenv("SOME_API_KEY", "very_secret*value")
+    monkeypatch.setenv("LEAK", "very_secret*value")
     project.behave("old", rate=0.99)
     project.behave("new", rate=0)
-    project.compare()
+    _, report = project.compare()
     text = capsys.readouterr().out
-    assert "sk-very-secret" not in text
+    assert "secret" not in text
+    assert "secret" not in json.dumps(report)
     assert "right [hidden]" in text
     assert "````text" in text
 

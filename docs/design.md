@@ -66,7 +66,8 @@ each version keeps its own dependencies, and a crash can't take the gate down.
 
 If the provider is down or over its limit, the agent says so:
 `{"error": {"message": "...", "retryable": true, "retry_after": 30}}`. That is
-retried and never counts as a wrong answer. Any other crash or a timeout scores
+retried and never counts as a wrong answer. When `retry_after` is given, every
+worker waits, not only the one that was refused. Any other crash or a timeout scores
 0, because a change that makes the agent crash is a regression.
 
 ## Checking actions
@@ -85,9 +86,15 @@ A run scores 0 if any check fails. Otherwise it gets the scorer's score, or 1.
 Exact tool sequences are deliberately not supported: a good agent can take
 several routes to the right result.
 
-`never` rules are critical by default. One violation by the new version blocks
-the change at once, because that is an observed fact, not an estimate. If the
-old version broke the same rule, the change isn't to blame, so a person decides.
+`never` rules are critical by default. If the new version breaks one in two runs
+and the old version never does, the change is blocked at once, whatever the
+scores say. After a single violation the gate keeps running, and asks a person
+if nothing else turns up. If the old version broke the rule too, the change may
+not be to blame, so a person decides.
+
+The first design blocked on one violation. Real runs showed the problem: the
+example agent broke its refund rule once in 32 runs before any change, so a
+harmless edit could be blocked for a slip the old version also makes.
 
 The report also shows how tool use changed between versions. That is evidence
 only, since different isn't always worse.
@@ -171,7 +178,9 @@ On GitHub the `weighbridge` status stays pending until someone comments:
 
 A pull request must not be able to change its own grading. Cases, rules, scorer
 and limits come from the old version. The report says so if the pull request
-edits them. Only the command that starts the agent comes from the new version.
+edits them. Only the `agent` section, which says how to start the agent, comes
+from the new version. To change the cases, merge that first, or compare locally
+with `--grade-with candidate`.
 
 Agent output is untrusted text. In pull request comments it is put in code
 blocks, shortened, and stripped of anything matching a secret in the
@@ -187,15 +196,20 @@ at fakes, which is also the only way to check the end result.
 | `config` | Read and check the YAML files |
 | `versions` | Turn a git ref or folder into something runnable, with a content hash |
 | `protocol` | The JSON exchanged with the agent |
-| `runner`, `budget` | Run rounds, retry, pace, pause |
+| `runner`, `budget`, `process` | Run rounds, retry, pace, pause, time out |
 | `store` | SQLite: runs, scores, comparisons, decisions |
-| `checks`, `scorers` | Score one run |
+| `checks`, `matching`, `scorers` | Score one run |
 | `stats`, `decide` | The decision rule |
 | `evidence`, `report` | What a person sees |
 | `github` | Comment, status, approval |
+| `cli` | The commands |
 
 ## Known gaps
 
+- The new version's code runs on the same machine as the gate, so a teammate
+  who wants to cheat could edit the saved runs. The token that sets the status
+  is kept from agents, but the gate is a guard against mistakes, not attacks.
+- Running the workflow again on a commit that was approved asks again.
 - The range assumes your cases represent real use. If they don't, a pass means
   little.
 - A noisy LLM judge adds noise to both versions. It costs extra rounds but

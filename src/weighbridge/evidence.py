@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import Literal
 
@@ -12,6 +13,7 @@ from .config import Suite
 from .decide import Verdict
 from .matching import as_text
 from .protocol import Action
+from .redact import redact_all
 from .runner import SIDES, Collected, Outcome, ScoredRun, Side, comparison_id
 from .versions import Version
 
@@ -80,6 +82,7 @@ class Report(BaseModel):
     better: list[str] = []
     tools: list[ToolChange] = []
     new_violations: list[str] = []
+    single_violations: list[str] = []
     known_violations: list[str] = []
     grading_edited: bool = False
     fresh_runs: int = 0
@@ -107,7 +110,7 @@ def build_report(
         verdict, reason = _final(decision.verdict), decision.reason
     broken = decision.broken_cases if decision else ()
     changes = _case_changes(suite, outcome.runs, broken) if rounds else []
-    return Report(
+    report = Report(
         id=comparison_id(baseline, candidate, suite, outcome.runs),
         verdict=verdict,
         reason=reason,
@@ -125,12 +128,15 @@ def build_report(
         worse=sorted((c for c in changes if c.change < 0), key=lambda c: (not c.broken, c.change)),
         better=[c.id for c in changes if c.change > 0],
         tools=_tool_changes(outcome.runs),
-        new_violations=list(outcome.new_violations),
-        known_violations=list(outcome.known_violations),
+        new_violations=list(outcome.violations.new),
+        single_violations=list(outcome.violations.single),
+        known_violations=list(outcome.violations.known),
         grading_edited=grading_edited,
         fresh_runs=outcome.fresh_runs,
         resume_at=outcome.paused.resume_at if outcome.paused else None,
     )
+    # Before any formatting, which would change how a secret is spelled.
+    return Report.model_validate(redact_all(report.model_dump(), os.environ))
 
 
 def unchanged_report(

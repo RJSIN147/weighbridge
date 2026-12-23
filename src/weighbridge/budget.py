@@ -56,6 +56,7 @@ class Pacer:
         self._sleep = sleep or self._stop.wait
         self._lock = threading.Lock()
         self._active: list[_Reservation] = []
+        self._held_until = 0.0
         recent = store.usage_since(clock() - DAY)
         self._guess_requests = max([r for _, r, _ in recent[-50:]], default=1) or 1
         self._guess_tokens = max([t for _, _, t in recent[-50:]], default=0)
@@ -70,6 +71,11 @@ class Pacer:
         if self._stop.is_set():
             raise Paused("stopped")
 
+    def hold(self, seconds: float) -> None:
+        """Start nothing new for a while, because the provider said to wait."""
+        with self._lock:
+            self._held_until = max(self._held_until, self._clock() + seconds)
+
     def start(self) -> _Reservation:
         waited = 0.0
         while True:
@@ -83,7 +89,7 @@ class Pacer:
                     self._active.append(reservation)
                     return reservation
             if waited + wait > self._max_wait:
-                raise Paused(f"the limit of {limit} is used up", now + wait)
+                raise Paused(f"{limit} allows no more runs yet", now + wait)
             self._sleep(wait)
             waited += wait
 
@@ -97,7 +103,7 @@ class Pacer:
 
     def _wait_needed(self, now: float) -> tuple[float, str]:
         budget = self._budget
-        longest, reason = 0.0, ""
+        longest, reason = max(self._held_until - now, 0.0), "the provider"
         for window, name, max_requests, max_tokens in (
             (MINUTE, "minute", budget.requests_per_minute, budget.tokens_per_minute),
             (DAY, "day", budget.requests_per_day, budget.tokens_per_day),
@@ -114,7 +120,7 @@ class Pacer:
                     continue
                 wait = _until_free(amounts, limit, guess, now, window)
                 if wait > longest:
-                    longest, reason = wait, f"{limit:,} {unit} per {name}"
+                    longest, reason = wait, f"the limit of {limit:,} {unit} per {name}"
         return longest, reason
 
 

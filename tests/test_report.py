@@ -1,8 +1,9 @@
 import pytest
 
+from weighbridge.redact import redact
 from weighbridge.report import _block as block
 from weighbridge.report import _plain as plain
-from weighbridge.report import for_terminal, points, redact
+from weighbridge.report import for_terminal, points
 
 
 @pytest.mark.parametrize(
@@ -17,6 +18,10 @@ def test_redact_hides_secrets_but_not_ordinary_settings():
     env = {"API_KEY": "abcdefgh", "LONG_TOKEN": "abcdefgh-more", "HOME": "/users/me", "MY_KEY": "x"}
     text = redact("abcdefgh-more and abcdefgh in /users/me x", env)
     assert text == "[hidden] and [hidden] in /users/me x"
+
+
+def test_redact_hides_account_ids_in_provider_errors():
+    assert redact("in organization org_01abcdefghijklmnop on", {}) == "in organization [hidden] on"
 
 
 def test_a_block_cannot_be_closed_by_its_content():

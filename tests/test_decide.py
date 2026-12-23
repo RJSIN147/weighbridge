@@ -61,6 +61,14 @@ def test_a_new_critical_violation_blocks_at_once():
     assert decision.verdict == Verdict.BLOCK
 
 
+def test_a_single_violation_gets_more_rounds_then_goes_to_a_person():
+    once = ["never: refund"]
+    early = decide(suite((20, [1, 1], [1, 1])), Limits(), single_violations=once)
+    assert early.verdict == Verdict.CONTINUE
+    late = decide(suite((20, [1] * 5, [1] * 5)), Limits(), single_violations=once)
+    assert late.verdict == Verdict.REVIEW
+
+
 def test_a_violation_both_versions_share_goes_to_a_person():
     cases = suite((20, [1, 1], [1, 1]))
     assert decide(cases, Limits(), known_violations=["never: refund"]).verdict == Verdict.REVIEW

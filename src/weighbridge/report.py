@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import os
 import re
 import time
 import unicodedata
-from collections.abc import Mapping
 
 from .evidence import CaseChange, Report, RunView
 from .matching import as_text
@@ -20,7 +18,6 @@ HEADLINES = {
     "unchanged": "✅ Pass: the agent didn't change",
 }
 MAX_CASES_SHOWN = 5
-SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 
 
 def render(
@@ -28,7 +25,6 @@ def render(
     *,
     decision: PersonDecision | None = None,
     how_to_decide: str = "",
-    env: Mapping[str, str] | None = None,
 ) -> str:
     """The report as Markdown. Agent output is untrusted, so it only appears in code."""
     lines = [f"## {HEADLINES[report.verdict]}", ""]
@@ -53,7 +49,7 @@ def render(
     if report.verdict == "review" and decision is None and how_to_decide:
         lines += ["### Decide", "", how_to_decide, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
-    return redact("\n".join(lines), os.environ if env is None else env) + "\n"
+    return "\n".join(lines) + "\n"
 
 
 def for_terminal(markdown: str) -> str:
@@ -70,14 +66,6 @@ def for_terminal(markdown: str) -> str:
             line = re.sub(r"\\([\\`*_\[\]<>|~#])", r"\1", line)
         lines.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)) + "\n"
-
-
-def redact(text: str, env: Mapping[str, str]) -> str:
-    """Remove the values of environment variables that look like secrets."""
-    secrets = [v for name, v in env.items() if SECRET_NAME.search(name) and len(v) >= 8]
-    for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, "[hidden]")
-    return text
 
 
 def points(value: float) -> str:
@@ -121,6 +109,7 @@ def _violations(report: Report) -> list[str]:
     lines = []
     for title, items in (
         ("Critical rules only the new version broke", report.new_violations),
+        ("Critical rules the new version broke in a single run", report.single_violations),
         ("Critical rules both versions broke", report.known_violations),
     ):
         if items:

@@ -92,11 +92,13 @@ def decide(
     limits: Limits,
     *,
     new_violations: Sequence[str] = (),
+    single_violations: Sequence[str] = (),
     known_violations: Sequence[str] = (),
 ) -> Decision:
     """Decide after a finished round.
 
-    `new_violations` are critical rules only the new version broke.
+    `new_violations` are critical rules only the new version broke, in two or more runs.
+    `single_violations` are the same, but seen in just one run. That can be bad luck.
     `known_violations` are critical rules both versions broke.
     """
     rounds = min(min(len(c.baseline), len(c.candidate)) for c in cases.values())
@@ -113,19 +115,22 @@ def decide(
 
     out_of_rounds = rounds >= limits.max_rounds
     limit = f"{limits.max_drop * 100:g}"
+    doubt = None
+    if broken:
+        doubt = f"{_count(broken, 'case')} always passed before and never passes now"
+    elif single_violations:
+        doubt = f"The new version broke a critical rule in one run: {single_violations[0]}"
+    elif known_violations:
+        doubt = f"Both versions broke a critical rule: {known_violations[0]}"
+
     if low > -limits.max_drop:
-        doubt = None
-        if broken:
-            doubt = f"{_count(broken, 'case')} always passed before and never passes now"
-        elif known_violations:
-            doubt = f"Both versions broke a critical rule: {known_violations[0]}"
-        elif len(cases) < MIN_CASES_TO_PASS:
+        if doubt is None and len(cases) < MIN_CASES_TO_PASS:
             doubt = f"Only {len(cases)} cases; at least {MIN_CASES_TO_PASS} are needed to pass"
         if doubt is None:
             return result(
                 Verdict.PASS, f"A drop of {limit} points or more is ruled out", small_drop=high < 0
             )
-        if broken and not out_of_rounds:
+        if (broken or single_violations) and not out_of_rounds:
             return result(Verdict.CONTINUE, doubt)
         return result(Verdict.REVIEW, doubt)
     if high < 0:
@@ -133,7 +138,7 @@ def decide(
             Verdict.BLOCK, f"The new version is worse, and the drop could be over {limit} points"
         )
     if out_of_rounds:
-        return result(Verdict.REVIEW, "The runs don't settle it either way")
+        return result(Verdict.REVIEW, doubt or "The runs don't settle it either way")
     return result(Verdict.CONTINUE, "Not clear yet")
 
 

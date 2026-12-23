@@ -13,7 +13,7 @@ from typing import Any
 
 from .config import ConfigError
 from .evidence import Report
-from .report import redact, render
+from .report import render
 
 MARKER = "<!-- weighbridge -->"
 CONTEXT = "weighbridge"
@@ -109,8 +109,7 @@ def publish(report: Report) -> None:
     else:
         github.call("POST", f"/issues/{pull['number']}/comments", {"body": body})
     prefix = {"review": f"{NEEDS_PERSON}: ", "paused": "Paused: "}.get(report.verdict, "")
-    description = redact(prefix + report.reason, os.environ)
-    github.set_status(commit, STATES[report.verdict], description)
+    github.set_status(commit, STATES[report.verdict], prefix + report.reason)
 
 
 def handle_comment(*, allow_author: bool) -> str:

@@ -37,13 +37,21 @@ Collected = dict[str, dict[Side, list[ScoredRun]]]
 
 
 @dataclass(frozen=True)
+class Violations:
+    """Critical rules the new version broke."""
+
+    new: tuple[str, ...] = ()  # in two or more runs, and never by the old version
+    single: tuple[str, ...] = ()  # in one run, and never by the old version
+    known: tuple[str, ...] = ()  # the old version broke them too
+
+
+@dataclass(frozen=True)
 class Outcome:
     """What a comparison found. `decision` is None if it paused before any round finished."""
 
     runs: Collected
     decision: Decision | None
-    new_violations: tuple[str, ...]
-    known_violations: tuple[str, ...]
+    violations: Violations
     fresh_runs: int
     paused: Paused | None = None
 
@@ -80,8 +88,7 @@ class Comparison:
             run_setup(version, self._data)
         collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
         decision: Decision | None = None
-        new: tuple[str, ...] = ()
-        known: tuple[str, ...] = ()
+        violations = Violations()
         try:
             for number in range(1, self._limits.max_rounds + 1):
                 self._run_round(number)
@@ -90,21 +97,22 @@ class Comparison:
                 for case_id, sides in self._score_round(number).items():
                     for side, scored in sides.items():
                         collected[case_id][side].append(scored)
-                new, known = _violations(collected)
+                violations = _violations(collected)
                 decision = decide(
                     {name: _scores(sides) for name, sides in collected.items()},
                     self._limits,
-                    new_violations=new,
-                    known_violations=known,
+                    new_violations=violations.new,
+                    single_violations=violations.single,
+                    known_violations=violations.known,
                 )
                 self._on_round(number, decision)
                 if decision.verdict != Verdict.CONTINUE:
                     break
         except Paused as paused:
-            return Outcome(collected, decision, new, known, self._fresh, paused)
+            return Outcome(collected, decision, violations, self._fresh, paused)
         except KeyboardInterrupt:
-            return Outcome(collected, decision, new, known, self._fresh, Paused("stopped by you"))
-        return Outcome(collected, decision, new, known, self._fresh)
+            return Outcome(collected, decision, violations, self._fresh, Paused("stopped by you"))
+        return Outcome(collected, decision, violations, self._fresh)
 
     # Running
 
@@ -157,7 +165,8 @@ class Comparison:
     def _run_until_saved(self, side: Side, case: Case, number: int) -> None:
         """Run once, retrying only when the provider was at fault."""
         settings = self._suite.config.runner
-        for attempt in range(settings.retries + 1):
+        failures, waited = 0, 0.0
+        while True:
             reservation = self._pacer.start()
             usage = Usage()
             try:
@@ -165,7 +174,8 @@ class Comparison:
                 usage = result.usage
             finally:
                 self._pacer.finish(reservation, usage)
-            if result.error is None or not result.error.retryable:
+            error = result.error
+            if error is None or not error.retryable:
                 self._store.save_run(
                     self._key(side, case, number),
                     status,
@@ -175,13 +185,18 @@ class Comparison:
                     seconds=seconds,
                 )
                 return
-            wait = result.error.retry_after
-            if wait is None:
-                wait = 2**attempt * random.uniform(0.5, 1.5)
-            if wait > settings.max_wait_seconds or attempt == settings.retries:
-                resume = time.time() + wait if result.error.retry_after else None
-                raise Paused(f"the provider refused: {result.error.message}", resume)
-            self._pacer.wait(wait)
+            refused = f"the provider refused: {error.message}"
+            if error.retry_after is not None:
+                # The provider said when to come back, so this isn't a failure to count.
+                waited += error.retry_after
+                if waited > settings.max_wait_seconds:
+                    raise Paused(refused, time.time() + error.retry_after)
+                self._pacer.hold(error.retry_after)
+                continue
+            failures += 1
+            if failures > settings.retries:
+                raise Paused(refused)
+            self._pacer.wait(2 ** (failures - 1) * random.uniform(0.5, 1.5))
 
     def _run_agent(
         self, side: Side, case: Case, number: int
@@ -281,18 +296,30 @@ def _scores(sides: dict[Side, list[ScoredRun]]) -> CaseScores:
     )
 
 
-def _violations(collected: Collected) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Critical rules broken only by the new version, and those both versions broke."""
-    broken: dict[Side, dict[str, str]] = {"baseline": {}, "candidate": {}}
+def _violations(collected: Collected) -> Violations:
+    runs: dict[Side, dict[str, int]] = {"baseline": {}, "candidate": {}}
+    where: dict[str, str] = {}
     for case_id, sides in collected.items():
         for side, items in sides.items():
             for item in items:
-                for check in item.score.checks:
-                    if check.critical and not check.passed:
-                        broken[side].setdefault(check.name, f"{check.name} (case {case_id})")
-    new = [text for name, text in broken["candidate"].items() if name not in broken["baseline"]]
-    known = [text for name, text in broken["candidate"].items() if name in broken["baseline"]]
-    return tuple(new), tuple(known)
+                broken = {c.name for c in item.score.checks if c.critical and not c.passed}
+                for name in broken:
+                    runs[side][name] = runs[side].get(name, 0) + 1
+                    if side == "candidate":
+                        where.setdefault(name, f"{name} (case {case_id})")
+    return Violations(
+        new=tuple(
+            text
+            for name, text in where.items()
+            if name not in runs["baseline"] and runs["candidate"][name] > 1
+        ),
+        single=tuple(
+            text
+            for name, text in where.items()
+            if name not in runs["baseline"] and runs["candidate"][name] == 1
+        ),
+        known=tuple(text for name, text in where.items() if name in runs["baseline"]),
+    )
 
 
 def comparison_id(baseline: Version, candidate: Version, suite: Suite, runs: Collected) -> str:

@@ -63,6 +63,13 @@ def test_runs_in_progress_count(make):
         pacer.start()
 
 
+def test_a_hold_applies_to_every_run(make):
+    pacer, clock = make()
+    pacer.hold(6)
+    use(pacer)
+    assert clock.now == 1_000_006
+
+
 def test_the_daily_limit_says_when_to_come_back(make):
     pacer, clock = make(requests_per_day=3)
     for _ in range(3):
