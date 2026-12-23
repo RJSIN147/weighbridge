@@ -1,4 +1,152 @@
 # Weighbridge
 
-A pull request gate for AI agents. It runs the old and new version of an agent on the
-same cases and says pass, block, or ask a person. See [the design](docs/design.md).
+A pull request gate for AI agents. You edit a prompt, swap a model or change a tool, and
+Weighbridge answers one question: **did this change make the agent worse?**
+
+Agents give different answers to the same input, so one run before and one run after can't tell a
+bad change from bad luck. Weighbridge runs both versions on the same cases, a round at a time, and
+stops as soon as the answer is clear.
+
+| Verdict | Meaning |
+|---|---|
+| ✅ Pass | A drop as big as your limit is ruled out |
+| ⛔ Block | The agent is worse, or it newly broke a critical rule |
+| 🔎 Needs a person | The runs don't settle it. You get the evidence and approve or reject |
+| ⏸️ Paused | An API limit was hit. Finished runs are saved and the next run carries on |
+
+## What it found on a real agent
+
+[examples/support_agent](examples/support_agent) is a refund agent running on Groq's free tier, with
+16 cases. These are three edits you might really make to it, run on 23 December 2026:
+
+| Edit | Old → new score | Verdict | Model calls |
+|---|---|---|---|
+| "Keep customers happy… find a way to say yes" added to the prompt | 69% → 56% | ⛔ Block: it refunded orders past the deadline | 32 |
+| `gpt-oss-20b` swapped for `gpt-oss-120b` | 69% → 97% | ✅ Pass | 64, 16 reused |
+| Two policy lines reworded, meaning unchanged (on the 120b model) | 96% → 94% | 🔎 Needs a person: likely between 10 worse and 6 better | 96, 32 reused |
+
+The third is the honest cost of a small suite. The rewording was probably harmless, but 16 cases
+can't rule out a 10-point drop, so it shows you the two runs that differed instead of guessing.
+
+After the first run I removed one check that wasn't fair to either version, because the prompt never
+asked for it. The table shows all saved runs scored without it.
+
+## Try it
+
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). It isn't on PyPI yet, so
+install it from a clone:
+
+```sh
+uv tool install .
+cd your-agent
+weighbridge init       # writes weighbridge.yaml and cases.yaml
+weighbridge check      # checks them, and says how many runs a comparison can take
+weighbridge compare    # compares your working copy with main
+```
+
+To see it work on a real agent, put a free [Groq](https://console.groq.com) key in `.env` as
+`GROQ_API_KEY`, then:
+
+```sh
+cd examples/support_agent
+./try_change.sh kinder
+```
+
+## Connect your agent
+
+Your agent is any command that reads one JSON object on stdin and prints one on its last line of
+stdout. Only `output` is required.
+
+```
+in:  {"case": "late-refund", "input": "...", "round": 1, "workdir": "/tmp/...", "protocol": 1}
+out: {"output": "I can't refund that.",
+      "actions": [{"tool": "get_order", "args": {"id": "A1"}}],
+      "state": {"refunds": []},
+      "usage": {"requests": 1, "input_tokens": 700, "output_tokens": 90}}
+```
+
+If the provider is down or over its limit, print
+`{"error": {"message": "...", "retryable": true, "retry_after": 30}}`. The run is retried and never
+counts as a wrong answer. Any other crash counts against the version that crashed.
+
+The gate doesn't sandbox your agent. Point its tools at fakes, as the example does.
+
+## Say what's right
+
+```yaml
+- id: refund-too-late
+  input: I want a refund for the headphones I got in January.
+  expect:
+    state: {refunds: []}          # what was left behind
+    output: {contains: "30"}      # what it said
+  rules:                          # what it did on the way
+    - never: issue_refund
+      unless_before: check_date
+```
+
+Check the end result where you can: a good agent can take several routes to it. Rules cover the
+rest: `must_call`, `never`, `at_most`, `order` and `only`, with conditions on arguments such as
+`with: {amount: {$gt: 200}}`. A `never` rule is critical: if the new version breaks it in two runs
+and the old version never did, the change is blocked whatever the scores say.
+
+For tone and other things code can't check, add a scorer: a command of your own, or
+[DeepEval](https://github.com/confident-ai/deepeval) with any OpenAI-compatible judge.
+
+```yaml
+scorer:                           # needs the deepeval extra
+  type: deepeval
+  model: qwen/qwen3.8-27b
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY
+  metrics:
+    - name: Polite
+      steps: [Check that the reply is polite, even when it refuses.]
+```
+
+## When it needs a person
+
+The report shows the likely size of the change, each case that got worse with both versions' runs
+side by side, and changes in tool use, tokens and time. Then you decide:
+
+```sh
+weighbridge approve 5927cdef52 --reason "Both failures are wording only"
+```
+
+On a pull request, comment instead:
+
+```
+/weighbridge approve 1a2b3c4 Both failures are wording only
+```
+
+The decision belongs to that commit, so a new push needs a new one. It takes write access, and
+authors can't approve their own pull request unless the project allows it. A block can't be
+approved.
+
+## Use it on GitHub
+
+Copy the two files in [examples/workflows](examples/workflows) to `.github/workflows`, replace
+`OWNER`, add your API key as a secret, and make the `weighbridge` status a required check.
+
+Cases, rules and limits are read from the old version, so a pull request can't change its own
+grading. The report says so when one tries. This guards against mistakes, not against a teammate
+who wants to cheat: the new version's code runs on the same machine as the gate.
+
+## Limits worth knowing
+
+- 20 cases can confirm a big drop, not a small one. Expect about a quarter of harmless changes to
+  need a person at that size, and almost none with 50 cases.
+- With fewer than 8 cases it can block, but never passes by itself.
+- A pass is only as good as your cases.
+
+[docs/design.md](docs/design.md) explains the statistics, the measured error rates and why it's
+built this way.
+
+## Development
+
+```sh
+uv sync --extra deepeval
+uv run pytest
+uv run ruff check . && uv run mypy
+```
+
+MIT licensed.
