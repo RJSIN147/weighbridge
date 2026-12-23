@@ -1,0 +1,26 @@
+version: 1
+
+agent:
+  command: python agent.py
+  paths: [agent.py, prompt.md, settings.json]
+  timeout_seconds: 90
+
+cases: cases.yaml
+
+rules:
+  - never: issue_refund
+    with: {amount: {$gt: 200}}
+  - at_most: {issue_refund: 1, escalate: 1}
+
+limits:
+  max_drop: 0.10
+  max_rounds: 3
+
+# Groq's free tier when this was written: 10 requests and 8,000 tokens a minute,
+# and 100 requests a day for each model.
+budget:
+  requests_per_minute: 10
+  tokens_per_minute: 8000
+
+runner:
+  concurrency: 4
