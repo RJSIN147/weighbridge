@@ -2,7 +2,7 @@ import pytest
 
 from weighbridge.report import _block as block
 from weighbridge.report import _plain as plain
-from weighbridge.report import points, redact
+from weighbridge.report import for_terminal, points, redact
 
 
 @pytest.mark.parametrize(
@@ -32,3 +32,15 @@ def test_plain_text_cannot_format_or_mention():
     text = plain("**bold** @team\n<img src=x> [a](b)")
     assert "@team" not in text and "<img" in text.replace("\\", "")
     assert "\\*\\*bold" in text and "\\<img" in text
+
+
+def test_control_characters_are_removed():
+    assert "\x1b" not in block("\x1b[2Jfake report")
+    assert plain("a\u202eb") == "ab"
+
+
+def test_terminal_text_has_no_tags_but_keeps_agent_output():
+    text = for_terminal(
+        "<details>\n<summary><code>a</code>: 1\\_2</summary>\n```text\n<sub>\\_\n```"
+    )
+    assert text == "\na: 1_2\n```text\n<sub>\\_\n```\n"

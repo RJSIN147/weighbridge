@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Mapping
 
 from .evidence import CaseChange, Report, RunView
@@ -53,6 +54,22 @@ def render(
         lines += ["### Decide", "", how_to_decide, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
     return redact("\n".join(lines), os.environ if env is None else env) + "\n"
+
+
+def for_terminal(markdown: str) -> str:
+    """Drop the parts of the Markdown that only help on a web page."""
+    lines, fence = [], ""
+    for line in markdown.splitlines():
+        mark = re.match(r"`{3,}", line)
+        if mark and not fence:
+            fence = mark[0]
+        elif fence:
+            fence = "" if line == fence else fence
+        else:
+            line = re.sub(r"</?(details|summary|code|sub)>", "", line)
+            line = re.sub(r"\\([\\`*_\[\]<>|~#])", r"\1", line)
+        lines.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)) + "\n"
 
 
 def redact(text: str, env: Mapping[str, str]) -> str:
@@ -201,17 +218,23 @@ def _tally(scores: list[float]) -> str:
 
 def _plain(text: str) -> str:
     """Text that can't add formatting, links or mentions to a comment."""
-    text = " ".join(text.split())
+    text = _printable(" ".join(text.split()))
     text = re.sub(r"([\\`*_\[\]<>|~#])", r"\\\1", text)
-    return text.replace("@", "@\u200b")
+    return text.replace("@", "@\u200b")  # an invisible space, so nobody is notified
+
+
+def _printable(text: str) -> str:
+    """Remove control characters, which could rewrite what a terminal shows."""
+    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf"))
 
 
 def _code(text: str) -> str:
-    return "`" + " ".join(text.split()).replace("`", "'").replace("|", "¦") + "`"
+    return "`" + _printable(" ".join(text.split())).replace("`", "'").replace("|", "¦") + "`"
 
 
 def _block(text: str, limit: int = 1500) -> str:
     """A code block that its own content can't close."""
+    text = _printable(text)
     if len(text) > limit:
         text = text[:limit] + f"\n… {len(text) - limit:,} more characters"
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)

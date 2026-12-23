@@ -15,7 +15,7 @@ from . import __version__
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
 from .decide import Decision, Verdict
 from .evidence import Report, build_report, unchanged_report
-from .report import points, render
+from .report import for_terminal, points, render
 from .runner import Comparison
 from .store import PersonDecision, Store
 from .versions import Version, data_folder, resolve
@@ -161,7 +161,7 @@ def _compare(args: argparse.Namespace) -> int:
         store.save_comparison(report.id, report.verdict, report.model_dump_json())
         decision = store.last_decision(report.id)
         text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
-        print(text)
+        print(for_terminal(text))
         if args.markdown:
             args.markdown.write_text(text)
         if args.json:
@@ -255,7 +255,8 @@ def _show(args: argparse.Namespace) -> int:
     try:
         report = _find(store, args.id)
         decision = store.last_decision(report.id)
-        print(render(report, decision=decision, how_to_decide=_how_to_decide(report)))
+        text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
+        print(for_terminal(text))
     finally:
         store.close()
     return 0

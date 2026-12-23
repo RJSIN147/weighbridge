@@ -105,7 +105,8 @@ def build_report(
     else:
         assert decision is not None
         verdict, reason = _final(decision.verdict), decision.reason
-    changes = _case_changes(suite, outcome.runs) if rounds else []
+    broken = decision.broken_cases if decision else ()
+    changes = _case_changes(suite, outcome.runs, broken) if rounds else []
     return Report(
         id=comparison_id(baseline, candidate, suite, outcome.runs),
         verdict=verdict,
@@ -157,7 +158,7 @@ def _final(verdict: Verdict) -> ReportVerdict:
     return "block" if verdict == Verdict.BLOCK else "review"
 
 
-def _case_changes(suite: Suite, runs: Collected) -> list[CaseChange]:
+def _case_changes(suite: Suite, runs: Collected, broken: tuple[str, ...]) -> list[CaseChange]:
     inputs = {case.id: as_text(case.input) for case in suite.cases}
     changes = []
     for case_id, sides in runs.items():
@@ -170,7 +171,7 @@ def _case_changes(suite: Suite, runs: Collected) -> list[CaseChange]:
                 input=inputs[case_id],
                 baseline_scores=old_scores,
                 candidate_scores=new_scores,
-                broken=min(old_scores) == 1 and max(new_scores) == 0,
+                broken=case_id in broken,
                 baseline=_view(max(old, key=lambda item: item.score.value)),
                 candidate=_view(min(new, key=lambda item: item.score.value)),
             )
