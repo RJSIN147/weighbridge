@@ -1,0 +1,30 @@
+# Compares the agent on every pull request. Make the `weighbridge` status a
+# required check in the branch settings to hold merges until it passes.
+name: Weighbridge
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: weighbridge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    # Pull requests from forks don't get secrets, so the agent couldn't run.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the old version is checked out from history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: OWNER/weighbridge@main
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

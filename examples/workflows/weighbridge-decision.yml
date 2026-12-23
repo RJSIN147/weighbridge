@@ -1,0 +1,19 @@
+# Handles `/weighbridge approve <commit> <reason>` comments. GitHub always runs
+# this from the default branch, so a pull request can't change it.
+name: Weighbridge decision
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  decide:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/weighbridge')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: OWNER/weighbridge/decide@main

@@ -38,6 +38,8 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 [tool.mypy]
 files = ["src"]
 strict = true
+
 [[tool.mypy.overrides]]
 module = ["deepeval.*"]
 ignore_missing_imports = true
+follow_imports = "skip"  # so results don't depend on whether it's installed

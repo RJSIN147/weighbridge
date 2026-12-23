@@ -1,0 +1,53 @@
+name: Weighbridge
+description: Compare the old and new version of an AI agent, and report on the pull request
+inputs:
+  project:
+    description: Folder containing weighbridge.yaml
+    default: "."
+  baseline:
+    description: Old version to compare with
+    default: ${{ github.event.pull_request.base.sha }}
+  github-token:
+    description: Token with pull-requests and statuses write access
+    default: ${{ github.token }}
+  deepeval:
+    description: Set to true if the project scores with DeepEval
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+
+    # Finished runs carry over, so a paused comparison continues next time.
+    - uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.project }}/.weighbridge/weighbridge.db
+        key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: weighbridge-
+
+    - shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+        PROJECT: ${{ inputs.project }}
+        BASELINE: ${{ inputs.baseline }}
+        DEEPEVAL: ${{ inputs.deepeval }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        package="$ACTION"
+        if [ "$DEEPEVAL" = "true" ]; then package="${ACTION}[deepeval]"; fi
+        code=0
+        uvx --from "$package" weighbridge --project "$PROJECT" compare \
+          --baseline "$BASELINE" --github --markdown "$RUNNER_TEMP/weighbridge.md" || code=$?
+        if [ -f "$RUNNER_TEMP/weighbridge.md" ]; then
+          cat "$RUNNER_TEMP/weighbridge.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        # Review and paused leave the weighbridge status pending, which holds the
+        # merge. The job itself did its work, so it isn't marked as failed.
+        case "$code" in 3|75) exit 0 ;; *) exit "$code" ;; esac
+
+    # Also after a block or a cancelled job, which is when saved runs matter most.
+    - uses: actions/cache/save@v4
+      if: always()
+      with:
+        path: ${{ inputs.project }}/.weighbridge/weighbridge.db
+        key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}

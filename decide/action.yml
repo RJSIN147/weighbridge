@@ -1,0 +1,19 @@
+name: Weighbridge decision
+description: Let a person approve or reject a comparison by commenting on the pull request
+inputs:
+  project:
+    description: Folder containing weighbridge.yaml
+    default: "."
+  github-token:
+    description: Token with pull-requests and statuses write access
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+    - shell: bash
+      env:
+        ACTION: ${{ github.action_path }}/..
+        PROJECT: ${{ inputs.project }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: uvx --from "$ACTION" weighbridge --project "$PROJECT" github-decision
