@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -248,15 +249,30 @@ IGNORED_FOLDERS = {
 
 
 def hash_tree(path: Path) -> str:
-    """Hash a file or folder by content, ignoring caches and version control."""
+    """Hash a file or folder by content.
+
+    In a git repository, files git ignores are skipped. Otherwise an agent that
+    writes a log or cache would look like a new version after every run.
+    """
     result = hashlib.sha256()
-    files = [path] if path.is_file() else _walk(path)
+    files = [path] if path.is_file() else _known_to_git(path) or _walk(path)
     for file in files:
         name = file.relative_to(path).as_posix() if file != path else file.name
         content = str(file.readlink()).encode() if file.is_symlink() else file.read_bytes()
         result.update(f"{name}\0{len(content)}\0".encode())
         result.update(content)
     return result.hexdigest()
+
+
+def _known_to_git(folder: Path) -> list[Path]:
+    command = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    try:
+        listed = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+    except FileNotFoundError:
+        return []
+    names = sorted(set(listed.stdout.split("\0")) - {""}) if listed.returncode == 0 else []
+    paths = [folder / name for name in names]
+    return [path for path in paths if path.is_file() or path.is_symlink()]
 
 
 def _walk(folder: Path) -> list[Path]:

@@ -1,0 +1,305 @@
+"""Run both versions, one round at a time, until the answer is clear."""
+
+from __future__ import annotations
+
+import json
+import random
+import shutil
+import tempfile
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from .budget import Pacer, Paused
+from .checks import read_expected_files, run_checks
+from .config import Case, ConfigError, Suite, digest
+from .decide import CaseScores, Decision, Verdict, decide
+from .process import ProcessGroup
+from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
+from .scorers import ScorerUnavailable, build_scorer
+from .store import Run, RunKey, RunStatus, Score, Store
+from .versions import Version, run_setup
+
+Side = Literal["baseline", "candidate"]
+SIDES: tuple[Side, Side] = ("baseline", "candidate")
+
+
+@dataclass(frozen=True)
+class ScoredRun:
+    run: Run
+    score: Score
+
+
+Collected = dict[str, dict[Side, list[ScoredRun]]]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What a comparison found. `decision` is None if it paused before any round finished."""
+
+    runs: Collected
+    decision: Decision | None
+    new_violations: tuple[str, ...]
+    known_violations: tuple[str, ...]
+    fresh_runs: int
+    paused: Paused | None = None
+
+
+class Comparison:
+    def __init__(
+        self,
+        suite: Suite,
+        baseline: Version,
+        candidate: Version,
+        store: Store,
+        data: Path,
+        *,
+        on_round: Callable[[int, Decision], None] = lambda number, decision: None,
+        on_run: Callable[[int, int], None] = lambda done, total: None,
+        pacer: Pacer | None = None,
+    ) -> None:
+        settings = suite.config.runner
+        self._suite = suite
+        self._versions: dict[Side, Version] = {"baseline": baseline, "candidate": candidate}
+        self._store = store
+        self._data = data
+        self._on_round = on_round
+        self._on_run = on_run
+        self._processes = ProcessGroup()
+        self._pacer = pacer or Pacer(suite.config.budget, store, max_wait=settings.max_wait_seconds)
+        self._scorer = build_scorer(suite, self._processes)
+        self._limits = suite.config.limits.to_limits()
+        self._not_before = time.time() - settings.reuse_days * 86400
+        self._fresh = 0
+
+    def run(self) -> Outcome:
+        for version in self._versions.values():
+            run_setup(version, self._data)
+        collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
+        decision: Decision | None = None
+        new: tuple[str, ...] = ()
+        known: tuple[str, ...] = ()
+        try:
+            for number in range(1, self._limits.max_rounds + 1):
+                self._run_round(number)
+                if number == 1:
+                    self._check_baseline_works()
+                for case_id, sides in self._score_round(number).items():
+                    for side, scored in sides.items():
+                        collected[case_id][side].append(scored)
+                new, known = _violations(collected)
+                decision = decide(
+                    {name: _scores(sides) for name, sides in collected.items()},
+                    self._limits,
+                    new_violations=new,
+                    known_violations=known,
+                )
+                self._on_round(number, decision)
+                if decision.verdict != Verdict.CONTINUE:
+                    break
+        except Paused as paused:
+            return Outcome(collected, decision, new, known, self._fresh, paused)
+        except KeyboardInterrupt:
+            return Outcome(collected, decision, new, known, self._fresh, Paused("stopped by you"))
+        return Outcome(collected, decision, new, known, self._fresh)
+
+    # Running
+
+    def _key(self, side: Side, case: Case, number: int) -> RunKey:
+        versions = self._versions
+        same = versions["baseline"].fingerprint == versions["candidate"].fingerprint
+        # Comparing a version with itself still needs two separate sets of runs.
+        slot = f"repeat-{number}" if same and side == "candidate" else str(number)
+        return RunKey(versions[side].fingerprint, self._suite.input_hash(case), slot)
+
+    def _run_round(self, number: int) -> None:
+        jobs = []
+        for position, case in enumerate(self._suite.cases):
+            # Take turns going first, so a slow spell at the provider hits both.
+            order = SIDES if position % 2 else SIDES[::-1]
+            jobs += [(side, case) for side in order]
+        jobs = [
+            (side, case)
+            for side, case in jobs
+            if self._store.find_run(self._key(side, case, number), self._not_before) is None
+        ]
+        if not jobs:
+            return
+        pool = ThreadPoolExecutor(self._suite.config.runner.concurrency)
+        problem: BaseException | None = None
+        try:
+            futures = [pool.submit(self._run_until_saved, *job, number) for job in jobs]
+            for done, future in enumerate(as_completed(futures), 1):
+                if future.cancelled():
+                    continue
+                error = future.exception()
+                if error is None:
+                    self._fresh += 1
+                    self._on_run(done, len(jobs))
+                elif problem is None:
+                    # Let runs that already started finish and be saved.
+                    problem = error
+                    self._pacer.stop()
+                    for other in futures:
+                        other.cancel()
+        except KeyboardInterrupt:
+            self._pacer.stop()
+            self._processes.kill_all()
+            raise
+        finally:
+            pool.shutdown(cancel_futures=True)
+        if problem is not None:
+            raise problem
+
+    def _run_until_saved(self, side: Side, case: Case, number: int) -> None:
+        """Run once, retrying only when the provider was at fault."""
+        settings = self._suite.config.runner
+        for attempt in range(settings.retries + 1):
+            reservation = self._pacer.start()
+            usage = Usage()
+            try:
+                status, result, problem, files, seconds = self._run_agent(side, case, number)
+                usage = result.usage
+            finally:
+                self._pacer.finish(reservation, usage)
+            if result.error is None or not result.error.retryable:
+                self._store.save_run(
+                    self._key(side, case, number),
+                    status,
+                    result,
+                    files=files,
+                    problem=problem,
+                    seconds=seconds,
+                )
+                return
+            wait = result.error.retry_after
+            if wait is None:
+                wait = 2**attempt * random.uniform(0.5, 1.5)
+            if wait > settings.max_wait_seconds or attempt == settings.retries:
+                resume = time.time() + wait if result.error.retry_after else None
+                raise Paused(f"the provider refused: {result.error.message}", resume)
+            self._pacer.wait(wait)
+
+    def _run_agent(
+        self, side: Side, case: Case, number: int
+    ) -> tuple[RunStatus, AgentResult, str, dict[str, str | None], float]:
+        version = self._versions[side]
+        with tempfile.TemporaryDirectory(prefix="weighbridge-") as folder:
+            workdir = Path(folder)
+            if case.fixture:
+                shutil.copytree(self._suite.root / case.fixture, workdir, dirs_exist_ok=True)
+            try:
+                done = self._processes.run(
+                    version.agent.command,
+                    cwd=version.root,
+                    stdin=build_request(case.id, case.input, number, folder),
+                    timeout=version.agent.timeout_seconds,
+                )
+            except FileNotFoundError as error:
+                raise ConfigError(f"can't start {version.label}: {error}") from error
+            files = read_expected_files(case.expect, workdir)
+        if done.timed_out:
+            limit = f"no answer within {version.agent.timeout_seconds:g}s"
+            return "timeout", AgentResult(), limit, files, done.seconds
+        try:
+            result = parse_result(done.stdout)
+        except ProtocolError as error:
+            log = done.stderr.strip()[-2000:]
+            problem = f"{error}\n{log}".strip() if done.code == 0 else log or f"exit {done.code}"
+            return "crash", AgentResult(), problem, files, done.seconds
+        if result.error is not None:
+            return "crash", result, result.error.message, files, done.seconds
+        if done.code:
+            result.error = AgentError(message=f"exit code {done.code}")
+            return "crash", result, f"exit code {done.code}", files, done.seconds
+        return "ok", result, "", files, done.seconds
+
+    def _check_baseline_works(self) -> None:
+        """If the old version always crashes, the setup is broken, not the change."""
+        keys = [self._key("baseline", case, 1) for case in self._suite.cases]
+        runs = [self._store.find_run(key) for key in keys]
+        if all(run is not None and run.status != "ok" for run in runs):
+            other = [self._key("candidate", case, 1) for case in self._suite.cases]
+            self._store.forget_runs([*keys, *other])
+            problem = runs[0].problem if runs[0] else ""
+            raise ConfigError(
+                "the old version failed on every case, so there is nothing to compare with."
+                f" The first problem was:\n{problem}"
+            )
+
+    # Scoring
+
+    def _score_round(self, number: int) -> dict[str, dict[Side, ScoredRun]]:
+        jobs = [(case, side) for case in self._suite.cases for side in SIDES]
+        with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
+            scored = list(pool.map(lambda job: self._score(job[0], job[1], number), jobs))
+        result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in self._suite.cases}
+        for (case, side), item in zip(jobs, scored, strict=True):
+            result[case.id][side] = item
+        return result
+
+    def _score(self, case: Case, side: Side, number: int) -> ScoredRun:
+        run = self._store.find_run(self._key(side, case, number))
+        assert run is not None
+        scoring = self._suite.scoring_hash(case)
+        score = self._store.find_score(run.id, scoring)
+        if score is None:
+            score = self._judge(case, run)
+            self._store.save_score(run.id, scoring, score)
+        return ScoredRun(run, score)
+
+    def _judge(self, case: Case, run: Run) -> Score:
+        if run.status == "timeout":
+            return Score(0.0, (), run.problem)
+        checks = tuple(run_checks(case, self._suite.config.rules, run.result, run.files))
+        if run.status == "crash":
+            return Score(0.0, checks, "the agent crashed")
+        failed = [check for check in checks if not check.passed]
+        if failed:
+            return Score(0.0, checks, failed[0].name)
+        if self._scorer is None:
+            return Score(1.0, checks, "")
+        retries = self._suite.config.runner.retries
+        for attempt in range(retries + 1):
+            try:
+                value, reason = self._scorer(case, run.result)
+                return Score(value, checks, reason)
+            except ScorerUnavailable as error:
+                if attempt == retries:
+                    raise Paused(f"the scorer isn't available: {error}") from error
+                self._pacer.wait(2**attempt)
+        raise AssertionError("unreachable")
+
+
+def _scores(sides: dict[Side, list[ScoredRun]]) -> CaseScores:
+    return CaseScores(
+        [item.score.value for item in sides["baseline"]],
+        [item.score.value for item in sides["candidate"]],
+    )
+
+
+def _violations(collected: Collected) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Critical rules broken only by the new version, and those both versions broke."""
+    broken: dict[Side, dict[str, str]] = {"baseline": {}, "candidate": {}}
+    for case_id, sides in collected.items():
+        for side, items in sides.items():
+            for item in items:
+                for check in item.score.checks:
+                    if check.critical and not check.passed:
+                        broken[side].setdefault(check.name, f"{check.name} (case {case_id})")
+    new = [text for name, text in broken["candidate"].items() if name not in broken["baseline"]]
+    known = [text for name, text in broken["candidate"].items() if name in broken["baseline"]]
+    return tuple(new), tuple(known)
+
+
+def comparison_id(baseline: Version, candidate: Version, suite: Suite, runs: Collected) -> str:
+    """The same evidence always gets the same id, so a person's decision stays attached to it."""
+    scores = {
+        case_id: {side: [(i.run.id, i.score.value) for i in items] for side, items in sides.items()}
+        for case_id, sides in runs.items()
+    }
+    parts = [baseline.fingerprint, candidate.fingerprint, suite.grading_hash(), json.dumps(scores)]
+    return digest(parts)[:10]
