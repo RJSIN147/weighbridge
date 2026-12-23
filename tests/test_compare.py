@@ -207,6 +207,15 @@ def test_agent_output_cannot_format_the_report_or_leak_secrets(project, capsys, 
     assert "````text" in text
 
 
+def test_the_agent_never_gets_the_token_that_could_approve_it(project, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token-value")
+    for case in project.cases:
+        case["expect"] = {"state": {"token": False}}
+    project.save()
+    project.behave("new", note="x")
+    assert project.compare()[1]["baseline"]["score"] == 1
+
+
 def test_git_refs_and_an_agent_that_writes_ignored_files(project):
     root = project.root / "repo"
     (project.root / "old").rename(root)

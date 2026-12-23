@@ -9,9 +9,13 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def child_env() -> dict[str, str]:
+    """The environment for agents and scorers: everything but the token that can approve them."""
+    return {name: value for name, value in os.environ.items() if name != "GITHUB_TOKEN"}
 
 
 @dataclass(frozen=True)
@@ -37,7 +41,6 @@ class ProcessGroup:
         *,
         cwd: Path,
         stdin: str = "",
-        env: Mapping[str, str] | None = None,
         timeout: float,
     ) -> Finished:
         started = time.monotonic()
@@ -47,7 +50,7 @@ class ProcessGroup:
             process = subprocess.Popen(
                 shlex.split(command),
                 cwd=cwd,
-                env={**os.environ, **(env or {})},
+                env=child_env(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

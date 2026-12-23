@@ -39,7 +39,10 @@ print(
         {
             "output": f"right {os.environ.get('LEAK', '')}" if good else "wrong ``` @everyone",
             "actions": [{"tool": tool, "args": {"case": case}} for tool in actions],
-            "state": {"files": sorted(p.name for p in workdir.iterdir())},
+            "state": {
+                "token": "GITHUB_TOKEN" in os.environ,
+                "files": sorted(p.name for p in workdir.iterdir()),
+            },
             "usage": {"requests": 1, "input_tokens": 80, "output_tokens": 20},
         }
     )

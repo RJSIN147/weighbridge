@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import CONFIG_NAME, AgentConfig, ConfigError, digest, hash_tree, load_config
+from .process import child_env
 
 DATA_FOLDER = ".weighbridge"
 
@@ -64,7 +65,11 @@ def run_setup(version: Version, data: Path) -> None:
     if marker.exists():
         return
     done = subprocess.run(
-        shlex.split(version.agent.setup), cwd=version.root, capture_output=True, text=True
+        shlex.split(version.agent.setup),
+        cwd=version.root,
+        env=child_env(),
+        capture_output=True,
+        text=True,
     )
     if done.returncode:
         raise ConfigError(f"setup failed for {version.label}:\n{done.stderr.strip()[-2000:]}")
