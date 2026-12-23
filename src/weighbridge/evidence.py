@@ -1,0 +1,228 @@
+"""Turn an outcome into what a person needs to see."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Literal
+
+from pydantic import BaseModel
+
+from .checks import Check
+from .config import Suite
+from .decide import Verdict
+from .matching import as_text
+from .protocol import Action
+from .runner import SIDES, Collected, Outcome, ScoredRun, Side, comparison_id
+from .versions import Version
+
+ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged"]
+
+
+class RunView(BaseModel):
+    """One run, as shown next to another."""
+
+    status: str
+    score: float
+    reason: str
+    output: str
+    actions: list[Action]
+    failed: list[Check]
+
+
+class CaseChange(BaseModel):
+    id: str
+    input: str
+    baseline_scores: list[float]
+    candidate_scores: list[float]
+    broken: bool
+    baseline: RunView
+    candidate: RunView
+
+    @property
+    def change(self) -> float:
+        return _mean(self.candidate_scores) - _mean(self.baseline_scores)
+
+
+class ToolChange(BaseModel):
+    """How many runs called a tool at least once."""
+
+    tool: str
+    baseline_runs: int
+    candidate_runs: int
+
+
+class SideTotals(BaseModel):
+    label: str
+    runs: int
+    score: float
+    crashes: int
+    tokens: float
+    cost_usd: float
+    seconds: float
+
+
+class Report(BaseModel):
+    id: str
+    verdict: ReportVerdict
+    reason: str
+    baseline: SideTotals
+    candidate: SideTotals
+    candidate_commit: str | None = None
+    cases: int
+    rounds: int
+    max_rounds: int
+    max_drop: float
+    change: float | None = None
+    low: float | None = None
+    high: float | None = None
+    small_drop: bool = False
+    worse: list[CaseChange] = []
+    better: list[str] = []
+    tools: list[ToolChange] = []
+    new_violations: list[str] = []
+    known_violations: list[str] = []
+    grading_edited: bool = False
+    fresh_runs: int = 0
+    resume_at: float | None = None
+
+
+def build_report(
+    suite: Suite,
+    baseline: Version,
+    candidate: Version,
+    outcome: Outcome,
+    *,
+    grading_edited: bool = False,
+) -> Report:
+    decision = outcome.decision
+    # A paused round may have scored nothing, or only part of what was asked for.
+    rounds = min(
+        (len(items) for sides in outcome.runs.values() for items in sides.values()), default=0
+    )
+    verdict: ReportVerdict
+    if outcome.paused is not None:
+        verdict, reason = "paused", outcome.paused.reason
+    else:
+        assert decision is not None
+        verdict, reason = _final(decision.verdict), decision.reason
+    changes = _case_changes(suite, outcome.runs) if rounds else []
+    return Report(
+        id=comparison_id(baseline, candidate, suite, outcome.runs),
+        verdict=verdict,
+        reason=reason,
+        baseline=_totals(baseline, "baseline", outcome.runs),
+        candidate=_totals(candidate, "candidate", outcome.runs),
+        candidate_commit=candidate.commit,
+        cases=len(suite.cases),
+        rounds=rounds,
+        max_rounds=suite.config.limits.max_rounds,
+        max_drop=suite.config.limits.max_drop,
+        change=decision.change if decision else None,
+        low=decision.low if decision else None,
+        high=decision.high if decision else None,
+        small_drop=decision.small_drop if decision else False,
+        worse=sorted((c for c in changes if c.change < 0), key=lambda c: (not c.broken, c.change)),
+        better=[c.id for c in changes if c.change > 0],
+        tools=_tool_changes(outcome.runs),
+        new_violations=list(outcome.new_violations),
+        known_violations=list(outcome.known_violations),
+        grading_edited=grading_edited,
+        fresh_runs=outcome.fresh_runs,
+        resume_at=outcome.paused.resume_at if outcome.paused else None,
+    )
+
+
+def unchanged_report(
+    suite: Suite, baseline: Version, candidate: Version, *, grading_edited: bool = False
+) -> Report:
+    empty: Collected = {}
+    return Report(
+        id=comparison_id(baseline, candidate, suite, empty),
+        verdict="unchanged",
+        reason="The agent's files, command and settings are the same in both versions",
+        baseline=_totals(baseline, "baseline", empty),
+        candidate=_totals(candidate, "candidate", empty),
+        candidate_commit=candidate.commit,
+        cases=len(suite.cases),
+        rounds=0,
+        max_rounds=suite.config.limits.max_rounds,
+        max_drop=suite.config.limits.max_drop,
+        grading_edited=grading_edited,
+    )
+
+
+def _final(verdict: Verdict) -> ReportVerdict:
+    if verdict == Verdict.PASS:
+        return "pass"
+    return "block" if verdict == Verdict.BLOCK else "review"
+
+
+def _case_changes(suite: Suite, runs: Collected) -> list[CaseChange]:
+    inputs = {case.id: as_text(case.input) for case in suite.cases}
+    changes = []
+    for case_id, sides in runs.items():
+        old, new = sides["baseline"], sides["candidate"]
+        old_scores = [item.score.value for item in old]
+        new_scores = [item.score.value for item in new]
+        changes.append(
+            CaseChange(
+                id=case_id,
+                input=inputs[case_id],
+                baseline_scores=old_scores,
+                candidate_scores=new_scores,
+                broken=min(old_scores) == 1 and max(new_scores) == 0,
+                baseline=_view(max(old, key=lambda item: item.score.value)),
+                candidate=_view(min(new, key=lambda item: item.score.value)),
+            )
+        )
+    return changes
+
+
+def _view(item: ScoredRun) -> RunView:
+    return RunView(
+        status=item.run.status,
+        score=item.score.value,
+        reason=item.run.problem or item.score.reason,
+        output=as_text(item.run.result.output) if item.run.status == "ok" else "",
+        actions=item.run.result.actions,
+        failed=[check for check in item.score.checks if not check.passed],
+    )
+
+
+def _tool_changes(runs: Collected) -> list[ToolChange]:
+    counts: dict[str, dict[Side, int]] = {}
+    totals: dict[Side, int] = {"baseline": 0, "candidate": 0}
+    for sides in runs.values():
+        for side in SIDES:
+            for item in sides[side]:
+                totals[side] += 1
+                for tool in {action.tool for action in item.run.result.actions}:
+                    counts.setdefault(tool, {"baseline": 0, "candidate": 0})[side] += 1
+    changes = [
+        ToolChange(tool=tool, baseline_runs=count["baseline"], candidate_runs=count["candidate"])
+        for tool, count in counts.items()
+        # One run more or less is ordinary variation.
+        if abs(count["baseline"] - count["candidate"]) >= max(2, 0.05 * totals["baseline"])
+    ]
+    return sorted(changes, key=lambda c: -abs(c.baseline_runs - c.candidate_runs))
+
+
+def _totals(version: Version, side: Side, runs: Collected) -> SideTotals:
+    items = [item for sides in runs.values() for item in sides[side]]
+
+    def average(value: Callable[[ScoredRun], float]) -> float:
+        return _mean([value(item) for item in items]) if items else 0.0
+
+    return SideTotals(
+        label=version.label,
+        runs=len(items),
+        score=average(lambda item: item.score.value),
+        crashes=sum(item.run.status != "ok" for item in items),
+        tokens=average(lambda item: item.run.result.usage.tokens),
+        cost_usd=average(lambda item: item.run.result.usage.cost_usd),
+        seconds=average(lambda item: item.run.seconds),
+    )
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values)
