@@ -1,0 +1,27 @@
+# This repository checks its own practice agent, which needs no API key.
+name: Weighbridge
+on:
+  pull_request:
+    paths: ["examples/practice_agent/**"]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: weighbridge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./
+        with:
+          project: examples/practice_agent

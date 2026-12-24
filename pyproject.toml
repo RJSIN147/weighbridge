@@ -23,7 +23,14 @@ build-backend = "hatchling.build"
 packages = ["src/weighbridge"]
 
 [dependency-groups]
-dev = ["mypy>=1.11", "pytest>=8", "ruff>=0.6", "scipy>=1.13", "types-pyyaml"]
+dev = [
+    "mypy>=1.11",
+    "pytest>=8",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.6",
+    "scipy>=1.13",
+    "types-pyyaml",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

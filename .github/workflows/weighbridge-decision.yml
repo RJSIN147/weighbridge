@@ -1,0 +1,20 @@
+name: Weighbridge decision
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  decide:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/weighbridge')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./decide
+        with:
+          project: examples/practice_agent
