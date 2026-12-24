@@ -183,7 +183,8 @@ def test_a_hang_is_cut_off(project):
 def test_a_broken_baseline_is_a_setup_problem_not_a_verdict(project, capsys):
     project.behave("old", crash=True)
     project.behave("new", crash=True, note="x")
-    assert project.compare()[0] == 2
+    code, report = project.compare()
+    assert code == 2 and "boom: the model name is wrong" in report["problem"]
     assert "boom: the model name is wrong" in capsys.readouterr().err
     project.behave("old")
     project.behave("new", note="x")

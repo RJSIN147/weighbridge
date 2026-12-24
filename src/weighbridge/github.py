@@ -13,7 +13,7 @@ from typing import Any
 
 from .config import ConfigError
 from .evidence import Report
-from .report import render
+from .report import DECIDE_END, DECIDE_START, code_block, render
 
 MARKER = "<!-- weighbridge -->"
 CONTEXT = "weighbridge"
@@ -77,6 +77,18 @@ class GitHub:
                 return None
             page += 1
 
+    def put_report_comment(self, number: int, text: str, commit: str) -> None:
+        body = f"{MARKER}\n{text}\n<sub>For commit `{commit[:7]}`</sub>"
+        existing = self.find_report_comment(number)
+        if existing:
+            self.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
+        else:
+            self.call("POST", f"/issues/{number}/comments", {"body": body})
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as file:
+                file.write(text)
+
     def set_status(self, commit: str, state: str, description: str) -> None:
         if len(description) > 140:
             description = description[:139] + "…"
@@ -91,26 +103,37 @@ def _event() -> dict[str, Any]:
     return dict(json.loads(Path(path).read_text()))
 
 
-def publish(report: Report) -> None:
-    """Update one comment on the pull request and set the commit's status."""
+def publish(path: Path) -> int:
+    """Update one comment on the pull request and set the commit's status.
+
+    Returns the exit code for the job. Review and paused hold the merge through
+    the pending status, so the job itself isn't marked as failed.
+    """
     pull = _event().get("pull_request")
     if not pull:
-        raise ConfigError("--github needs a pull_request event")
+        raise ConfigError("this needs a pull_request event")
     github = GitHub.from_env()
     commit = pull["head"]["sha"]
+    data = json.loads(path.read_text()) if path.exists() else {"problem": "See the job log."}
+    if "problem" in data:
+        text = f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n"
+        github.put_report_comment(pull["number"], text, commit)
+        github.set_status(commit, "error", "Couldn't compare the versions")
+        return 2
+
+    report = Report.model_validate(data)
     short = commit[:7]
+    if report.baseline.label == pull["base"]["sha"][:7]:
+        report.baseline.label = f"{pull['base']['ref']} ({report.baseline.label})"
+    report.candidate.label = f"{pull['head']['ref']} ({short})"
     examples = "\n".join(
         f"/weighbridge {word} {short} your reason" for word in ("approve", "reject")
     )
     how = f"Someone with write access can comment:\n\n```\n{examples}\n```"
-    body = f"{MARKER}\n{render(report, how_to_decide=how)}\n<sub>For commit `{short}`</sub>"
-    existing = github.find_report_comment(pull["number"])
-    if existing:
-        github.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
-    else:
-        github.call("POST", f"/issues/{pull['number']}/comments", {"body": body})
+    github.put_report_comment(pull["number"], render(report, how_to_decide=how), commit)
     prefix = {"review": f"{NEEDS_PERSON}: ", "paused": "Paused: "}.get(report.verdict, "")
     github.set_status(commit, STATES[report.verdict], prefix + report.reason)
+    return 1 if report.verdict == "block" else 0
 
 
 def handle_comment(*, allow_author: bool) -> str:
@@ -159,8 +182,17 @@ def handle_comment(*, allow_author: bool) -> str:
     github.set_status(head, "success" if approved else "failure", outcome)
     existing = github.find_report_comment(number)
     if existing:
-        # Quote the person's own comment instead of copying its text.
-        line = f"**{outcome.partition(':')[0]}** ([why]({comment['html_url']}))"
-        body = existing["body"].replace("\n\n", f"\n\n{line}\n\n", 1)
+        body = _decided(existing["body"], approved, person, comment["html_url"])
         github.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
     return outcome
+
+
+def _decided(body: str, approved: bool, person: str, link: str) -> str:
+    """The report comment once a person has decided."""
+    # The last markers are ours. Earlier ones could only be quoted agent output.
+    start, end = body.rfind(DECIDE_START), body.rfind(DECIDE_END)
+    if 0 <= start < end:
+        body = body[:start] + body[end + len(DECIDE_END) :].lstrip("\n")
+    # Link to the person's own comment instead of copying its text.
+    headline = f"## {'✅ Approved' if approved else '⛔ Rejected'} by {person} ([why]({link}))"
+    return re.sub(r"^## .*$", lambda _: headline, body, count=1, flags=re.M)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import signal
 import subprocess
@@ -15,6 +16,7 @@ from . import __version__
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
 from .decide import Decision, Verdict
 from .evidence import Report, build_report, skipped_report
+from .redact import redact
 from .report import for_terminal, points, render
 from .runner import Comparison
 from .store import PersonDecision, Store
@@ -92,11 +94,7 @@ def _parser() -> argparse.ArgumentParser:
         help="whose cases, rules, scorer and limits to use (default: baseline)",
     )
     compare.add_argument("--force", action="store_true", help="run even if the agent is unchanged")
-    compare.add_argument("--markdown", type=Path, help="also write the report to this file")
     compare.add_argument("--json", type=Path, help="also write the report as JSON to this file")
-    compare.add_argument(
-        "--github", action="store_true", help="post the result on the pull request"
-    )
     compare.set_defaults(run=_compare)
 
     history = commands.add_parser("history", help="list recent comparisons")
@@ -111,6 +109,12 @@ def _parser() -> argparse.ArgumentParser:
         decide.add_argument("id")
         decide.add_argument("--reason", required=True)
         decide.set_defaults(run=_decide, approved=approved)
+
+    publish = commands.add_parser(
+        "github-report", help="post a report on the pull request (for use in GitHub Actions)"
+    )
+    publish.add_argument("report", type=Path, help="the file written by compare --json")
+    publish.set_defaults(run=_github_report)
 
     answer = commands.add_parser(
         "github-decision", help="act on a /weighbridge comment (for use in GitHub Actions)"
@@ -139,6 +143,15 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _compare(args: argparse.Namespace) -> int:
+    try:
+        return _compare_versions(args)
+    except ConfigError as error:
+        if args.json:
+            args.json.write_text(json.dumps({"problem": redact(str(error), os.environ)}))
+        raise
+
+
+def _compare_versions(args: argparse.Namespace) -> int:
     project = args.project.resolve()
     _load_env_file(project)
     baseline, candidate = _resolve_both(args.baseline, args.candidate, project)
@@ -164,14 +177,8 @@ def _compare(args: argparse.Namespace) -> int:
         decision = store.last_decision(report.id)
         text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
         print(for_terminal(text))
-        if args.markdown:
-            args.markdown.write_text(text)
         if args.json:
             args.json.write_text(report.model_dump_json(indent=2) + "\n")
-        if args.github:
-            from .github import publish
-
-            publish(report)
         return _exit_code(report, decision)
     finally:
         store.close()
@@ -295,6 +302,12 @@ def _decide(args: argparse.Namespace) -> int:
 def _person() -> str:
     done = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True)
     return done.stdout.strip() or getpass.getuser()
+
+
+def _github_report(args: argparse.Namespace) -> int:
+    from .github import publish
+
+    return publish(args.report)
 
 
 def _github_decision(args: argparse.Namespace) -> int:

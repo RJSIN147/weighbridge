@@ -9,6 +9,7 @@ from weighbridge.evidence import Report, SideTotals
 from weighbridge.github import CONTEXT, MARKER, handle_comment, publish
 
 HEAD = "1a2b3c4d5e6f70819203a4b5c6d7e8f901234567"
+BASE = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
 
 
 class FakeGitHub:
@@ -72,22 +73,31 @@ def github(monkeypatch, tmp_path):
     def event(data):
         (tmp_path / "event.json").write_text(json.dumps(data))
 
-    fake.event = event
+    fake.event, fake.folder = event, tmp_path
     yield fake
     server.shutdown()
 
 
 def report(verdict="review", reason="The runs don't settle it either way"):
-    side = SideTotals(label="x", runs=30, score=0.9, crashes=0, tokens=0, cost_usd=0, seconds=1)
+    side = SideTotals(
+        label=BASE[:7], runs=30, score=0.9, crashes=0, tokens=0, cost_usd=0, seconds=1
+    )
     return Report(
         id="abc", verdict=verdict, reason=reason, baseline=side, candidate=side, cases=10,
         rounds=3, max_rounds=3, max_drop=0.1, change=-0.05, low=-0.12, high=0.02,
     )  # fmt: skip
 
 
+def publish_data(github, data):
+    head, base = {"sha": HEAD, "ref": "kinder"}, {"sha": BASE, "ref": "main"}
+    github.event({"pull_request": {"number": 7, "head": head, "base": base}})
+    path = github.folder / "report.json"
+    path.write_text(json.dumps(data))
+    return publish(path)
+
+
 def publish_report(github, **kwargs):
-    github.event({"pull_request": {"number": 7, "head": {"sha": HEAD}}})
-    publish(report(**kwargs))
+    return publish_data(github, report(**kwargs).model_dump())
 
 
 def comment(github, body, person="maria", kind="User"):
@@ -113,6 +123,32 @@ def test_publishing_twice_updates_one_comment(github):
     assert [s["state"] for s in github.statuses] == ["success", "pending"]
 
 
+def test_versions_are_named_after_their_branches(github):
+    publish_report(github)
+    assert "| Old: main (9f8e7d6) | New: kinder (1a2b3c4) |" in github.comments[0]["body"]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "code"), [("pass", 0), ("unchanged", 0), ("block", 1), ("review", 0), ("paused", 0)]
+)
+def test_only_a_block_fails_the_job(github, verdict, code):
+    assert publish_report(github, verdict=verdict) == code
+
+
+def test_a_problem_is_explained_on_the_pull_request(github):
+    publish_report(github, verdict="pass")
+    assert publish_data(github, {"problem": "cases.yaml: `expect` is missing"}) == 2
+    assert "cases.yaml: `expect` is missing" in github.comments[0]["body"]
+    assert "✅" not in github.comments[0]["body"]
+    assert github.statuses[0]["state"] == "error"
+
+
+def test_a_missing_report_is_an_error_not_a_pass(github):
+    github.event({"pull_request": {"number": 7, "head": {"sha": HEAD}}})
+    assert publish(github.folder / "nothing.json") == 2
+    assert github.statuses[0]["state"] == "error"
+
+
 def test_someone_pasting_the_marker_is_not_mistaken_for_the_report(github):
     github.comments.append({"id": 1, "user": {"type": "User"}, "body": f"{MARKER} hi"})
     publish_report(github)
@@ -128,7 +164,10 @@ def test_a_person_decides(github, word, state):
     assert github.statuses[0]["state"] == state
     assert github.statuses[0]["sha"] == HEAD
     assert github.statuses[0]["context"] == CONTEXT
-    assert "by maria**" in github.comments[0]["body"]
+    body = github.comments[0]["body"]
+    assert body.startswith(MARKER) and " by maria ([why](https://" in body
+    assert "Needs a person" not in body and "### Decide" not in body
+    assert "| Score |" in body and "For commit `1a2b3c4`" in body
 
 
 @pytest.mark.parametrize(

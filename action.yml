@@ -20,6 +20,20 @@ runs:
       with:
         enable-cache: false
 
+    # Installed on its own and called by its path, so `python` in your agent's
+    # command is still the workflow's Python, with your packages.
+    - name: Install Weighbridge
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+        DEEPEVAL: ${{ inputs.deepeval }}
+        UV_TOOL_DIR: ${{ runner.temp }}/weighbridge/tools
+        UV_TOOL_BIN_DIR: ${{ runner.temp }}/weighbridge/bin
+      run: |
+        package="$ACTION"
+        if [ "$DEEPEVAL" = "true" ]; then package="${ACTION}[deepeval]"; fi
+        uv tool install --quiet "$package"
+
     # Finished runs carry over, so a paused comparison continues next time.
     # The * matters: after a killed job, the newest runs are in a second file.
     - uses: actions/cache/restore@v6
@@ -28,29 +42,31 @@ runs:
         key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: weighbridge-
 
-    - shell: bash
+    # Agents run in this step, so it doesn't get the GitHub token.
+    - name: Compare
+      shell: bash
       env:
-        ACTION: ${{ github.action_path }}
         PROJECT: ${{ inputs.project }}
         BASELINE: ${{ inputs.baseline }}
-        DEEPEVAL: ${{ inputs.deepeval }}
-        GITHUB_TOKEN: ${{ inputs.github-token }}
+        FOLDER: ${{ runner.temp }}/weighbridge
       run: |
-        package="$ACTION"
-        if [ "$DEEPEVAL" = "true" ]; then package="${ACTION}[deepeval]"; fi
         code=0
-        uvx --from "$package" weighbridge --project "$PROJECT" compare \
-          --baseline "$BASELINE" --github --markdown "$RUNNER_TEMP/weighbridge.md" || code=$?
-        if [ -f "$RUNNER_TEMP/weighbridge.md" ]; then
-          cat "$RUNNER_TEMP/weighbridge.md" >> "$GITHUB_STEP_SUMMARY"
-        fi
-        # Review and paused leave the weighbridge status pending, which holds the
-        # merge. The job itself did its work, so it isn't marked as failed.
-        case "$code" in 3|75) exit 0 ;; *) exit "$code" ;; esac
+        "$FOLDER/bin/weighbridge" --project "$PROJECT" compare \
+          --baseline "$BASELINE" --json "$FOLDER/report.json" || code=$?
+        # Block, review and paused are answers. The report step acts on them.
+        case "$code" in 0|1|3|75) ;; *) exit "$code" ;; esac
 
-    # Also after a block or a cancelled job, which is when saved runs matter most.
+    # Also after a cancelled job, which is when saved runs matter most.
     - uses: actions/cache/save@v6
       if: always()
       with:
         path: ${{ inputs.project }}/.weighbridge/weighbridge.db*
         key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Report
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        FOLDER: ${{ runner.temp }}/weighbridge
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$FOLDER/bin/weighbridge" github-report "$FOLDER/report.json"'

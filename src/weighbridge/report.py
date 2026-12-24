@@ -19,6 +19,7 @@ HEADLINES = {
     "first": "✅ Pass: first version of the agent",
 }
 MAX_CASES_SHOWN = 5
+DECIDE_START, DECIDE_END = "<!-- decide -->", "<!-- /decide -->"
 
 
 def render(
@@ -48,7 +49,7 @@ def render(
     if report.tools:
         lines += _tools(report)
     if report.verdict == "review" and decision is None and how_to_decide:
-        lines += ["### Decide", "", how_to_decide, ""]
+        lines += [DECIDE_START, "### Decide", "", how_to_decide, "", DECIDE_END, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
     return "\n".join(lines) + "\n"
 
@@ -63,7 +64,7 @@ def for_terminal(markdown: str) -> str:
         elif fence:
             fence = "" if line == fence else fence
         else:
-            line = re.sub(r"</?(details|summary|code|sub)>", "", line)
+            line = re.sub(r"</?(details|summary|code|sub)>|<!--.*?-->", "", line)
             line = re.sub(r"\\([\\`*_\[\]<>|~#])", r"\1", line)
         lines.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)) + "\n"
@@ -141,15 +142,15 @@ def _case(case: CaseChange) -> list[str]:
         "",
         "Input:",
         "",
-        _block(case.input),
+        code_block(case.input),
         "",
         "Old version:",
         "",
-        _block(_describe(case.baseline)),
+        code_block(_describe(case.baseline)),
         "",
         "New version:",
         "",
-        _block(_describe(case.candidate)),
+        code_block(_describe(case.candidate)),
         "",
         "</details>",
         "",
@@ -222,7 +223,7 @@ def _code(text: str) -> str:
     return "`" + _printable(" ".join(text.split())).replace("`", "'").replace("|", "¦") + "`"
 
 
-def _block(text: str, limit: int = 1500) -> str:
+def code_block(text: str, limit: int = 1500) -> str:
     """A code block that its own content can't close."""
     text = _printable(text)
     if len(text) > limit:

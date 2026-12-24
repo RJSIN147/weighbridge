@@ -1,8 +1,8 @@
 import pytest
 
 from weighbridge.redact import redact
-from weighbridge.report import _block as block
 from weighbridge.report import _plain as plain
+from weighbridge.report import code_block as block
 from weighbridge.report import for_terminal, points
 
 

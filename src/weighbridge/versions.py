@@ -34,7 +34,10 @@ class Version:
 
     @property
     def label(self) -> str:
-        return f"{self.name} ({self.commit[:7]})" if self.commit else self.name
+        if self.commit is None:
+            return "working copy" if self.name == "." else self.name
+        short = self.commit[:7]
+        return short if self.commit.startswith(self.name) else f"{self.name} ({short})"
 
 
 def data_folder(project: Path) -> Path:
