@@ -44,14 +44,14 @@ def _incomplete_beta(a: float, b: float, x: float) -> float:
     return front * result / a
 
 
-def t_upper_tail(t: float, df: int) -> float:
+def t_upper_tail(t: float, df: float) -> float:
     """P(T > t) for Student's t with `df` degrees of freedom."""
     tail = 0.5 * _incomplete_beta(df / 2, 0.5, df / (df + t * t))
     return tail if t >= 0 else 1.0 - tail
 
 
 @lru_cache(maxsize=4096)
-def t_critical(tail: float, df: int) -> float:
+def t_critical(tail: float, df: float) -> float:
     """The t value with probability `tail` above it."""
     if not 0 < tail < 0.5:
         raise ValueError("tail must be between 0 and 0.5")

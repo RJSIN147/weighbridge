@@ -58,7 +58,7 @@ def test_removing_the_config_does_not_escape_the_gate(project):
 def test_force_runs_an_unchanged_agent_twice(project):
     code, _ = project.compare("--force")
     assert code == 0
-    assert len(project.calls("old")) == len(project.calls("new")) == 24
+    assert len(project.calls("old")) == len(project.calls("new")) == 36
 
 
 def test_one_broken_case_goes_to_a_person_who_can_approve_it(project, capsys):
@@ -113,7 +113,7 @@ def test_a_short_outage_is_retried_and_not_counted(project):
     project.behave("new", outages=1, retry_after=0.01)
     code, report = project.compare()
     assert (code, report["candidate"]["crashes"]) == (0, 0)
-    assert len(project.calls("new")) == 48
+    assert len(project.calls("new")) == 72
 
 
 def test_provider_errors_do_not_reveal_the_account(project, capsys):
@@ -130,20 +130,21 @@ def test_being_told_to_wait_many_times_does_not_use_up_retries(project):
 
 def test_breaking_a_critical_rule_once_gets_a_closer_look_then_a_person(project, capsys):
     project.config["rules"] = [{"never": "refund"}]
+    project.config["limits"] = {"max_rounds": 4}
     project.add_cases(28)
     project.behave("new", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
     code, report = project.compare()
-    assert (code, report["verdict"], report["rounds"]) == (3, "review", 2)
+    assert (code, report["verdict"], report["rounds"]) == (3, "review", 3)
     assert "may be luck: never call refund (1 run, was 0)" in report["reason"]
     assert (report["rechecked"], report["extra_runs"]) == (["case-1"], 2)
     text = capsys.readouterr().out
-    assert "| `never call refund` | 0 of 81 runs | 1 of 81 runs | `case-1` |" in text
-    assert "40 cases, 2 rounds, 162 runs (2 extra for 1 case)" in text
+    assert "| `never call refund` | 0 of 121 runs | 1 of 121 runs | `case-1` |" in text
+    assert "40 cases, 3 rounds, 242 runs (2 extra for 1 case)" in text
 
 
 def test_a_rule_the_old_version_breaks_too_is_shown_but_does_not_stop_the_change(project, capsys):
     project.config["rules"] = [{"never": "refund"}]
-    project.save()
+    project.add_cases(28)
     project.behave("old", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
     project.behave("new", cases={"case-2": {"actions": ["refund"], "only_round": 1}})
     assert project.compare()[0] == 0
@@ -170,11 +171,10 @@ def test_a_long_outage_pauses_and_resumes_without_repeating_work(project, capsys
     code, report = project.compare()
     assert (code, report["verdict"]) == (75, "paused")
     assert "carries on from here" in capsys.readouterr().out
-    assert project.compare()[0] == 75  # the same case is refused once in round 2
-    code, report = project.compare()
-    assert (code, report["verdict"]) == (0, "pass")
-    assert len(project.calls("old")) == 26
-    assert len(project.calls("new")) == 24
+    # The same case is refused once in each round.
+    assert [project.compare()[0] for _ in range(3)] == [75, 75, 0]
+    assert len(project.calls("old")) == 36 + 3
+    assert len(project.calls("new")) == 36
 
 
 def test_the_daily_limit_pauses_before_it_is_exceeded(project):
@@ -209,7 +209,7 @@ def test_a_dead_network_pauses_instead_of_failing_both_versions(project, monkeyp
     code, report = project.compare()
     assert (code, report["verdict"]) == (0, "pass")
     assert report["baseline"]["crashes"] == report["candidate"]["crashes"] == 0
-    assert len(project.calls("old")) + len(project.calls("new")) == 48 + wasted
+    assert len(project.calls("old")) + len(project.calls("new")) == 72 + wasted
 
 
 def test_a_change_that_crashes_everywhere_still_counts_when_the_old_runs_are_saved(project):
@@ -219,7 +219,7 @@ def test_a_change_that_crashes_everywhere_still_counts_when_the_old_runs_are_sav
     code, report = project.compare()
     assert (code, report["verdict"]) == (1, "block")
     # A few extra runs of the old version showed that it still works.
-    assert 24 < len(project.calls("old")) <= 30
+    assert 36 < len(project.calls("old")) <= 42
 
 
 def test_a_hang_is_cut_off(project):
@@ -249,8 +249,8 @@ def test_the_old_version_is_reused_for_the_next_change(project):
     project.compare()
     project.behave("new", note="second try")
     _, report = project.compare()
-    assert len(project.calls("old")) == 24
-    assert report["fresh_runs"] == 24
+    assert len(project.calls("old")) == 36
+    assert report["fresh_runs"] == 36
 
 
 def test_changing_a_rule_rescores_without_new_runs(project):
@@ -360,7 +360,7 @@ def test_being_killed_loses_only_runs_in_progress(project):
     process.wait()
     code, _ = project.compare()
     assert code == 0
-    assert len(project.calls("old")) + len(project.calls("new")) <= 50
+    assert len(project.calls("old")) + len(project.calls("new")) <= 72 + 2
 
 
 def test_interrupting_saves_and_exits_cleanly(project):

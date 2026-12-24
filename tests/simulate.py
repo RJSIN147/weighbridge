@@ -47,6 +47,11 @@ def erratic(rng, count):
     return [rng.betavariate(3, 0.53) for _ in range(count)]
 
 
+def flawless(rng, count):
+    """Every case always passes. The hardest agent to judge, since its runs show no noise."""
+    return [1.0] * count
+
+
 def unchanged(rng, rates):
     return rates, rates
 
@@ -93,7 +98,7 @@ def _cell(job):
 if __name__ == "__main__":
     counts = (10, 20, 50)
     with ProcessPoolExecutor() as pool:
-        for agent in (steady, erratic):
+        for agent in (steady, erratic, flawless):
             print(f"\n{agent.__name__}: {agent.__doc__}\n")
             print("| Change |" + "".join(f" {n} cases |" for n in counts))
             print("|---|" + "---|" * len(counts))

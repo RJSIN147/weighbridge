@@ -12,8 +12,8 @@ question about the pull request: **did this change make the agent worse?**
 | Verdict | Meaning |
 |---|---|
 | Pass | A drop as big as your limit is ruled out |
-| Block | The agent is worse, or it broke a critical rule |
-| Review | The runs don't settle it, so a person decides from the evidence |
+| Block | The agent is clearly worse, or breaks a critical rule clearly more often |
+| Review | It isn't clear, so a person decides from the evidence |
 | Paused | A provider limit was hit; the next run continues from there |
 
 ## Goals
@@ -32,10 +32,10 @@ the best prompt.
 flowchart LR
     A[Old and new version] --> B[Run one round:<br/>every case, both versions]
     B --> C[Score each run]
-    C --> D{Clear yet?}
+    C --> D{Is the suite<br/>as a whole clear?}
     D -- no --> B
-    D -- yes --> E[Pass or block]
-    D -- out of rounds --> F[Person reviews evidence]
+    D -- yes, or out of rounds --> H[Keep running only the cases<br/>that got much worse]
+    H --> E[Pass, block,<br/>or a person decides]
     B -. provider limit .-> G[Save and pause]
     G -. next run .-> B
 ```
@@ -70,6 +70,12 @@ retried and never counts as a wrong answer. When `retry_after` is given, every
 worker waits, not only the one that was refused. Any other crash or a timeout scores
 0, because a change that makes the agent crash is a regression.
 
+Not every agent reports such trouble properly. So after three failed runs in a
+row, the gate runs the old version once more on a case it has already handled. If
+that fails too, the change isn't to blame: the failed runs are thrown away and the
+comparison pauses. This came from a real run, where a network change made the
+provider refuse every call, and 64 refusals were scored as wrong answers.
+
 ## Checking actions
 
 The gate can't know which actions are right, so the case author says. Checks
@@ -86,58 +92,101 @@ A run scores 0 if any check fails. Otherwise it gets the scorer's score, or 1.
 Exact tool sequences are deliberately not supported: a good agent can take
 several routes to the right result.
 
-`never` rules are critical by default. If the new version breaks one in two runs
-and the old version never does, the change is blocked at once, whatever the
-scores say. After a single violation the gate keeps running, and asks a person
-if nothing else turns up. If the old version broke the rule too, the change may
-not be to blame, so a person decides.
+`never` rules are critical by default. A run that breaks one scores 0, and the
+gate also counts how many runs of each version broke it:
 
-The first design blocked on one violation. Real runs showed the problem: the
-example agent broke its refund rule once in 32 runs before any change, so a
-harmless edit could be blocked for a slip the old version also makes.
+| The new version broke it | Verdict |
+|---|---|
+| Clearly more often than the old one | Block, whatever the scores say |
+| More often, but it may be luck | Those cases get more runs; then a person decides |
+| No more often | Shown in the report only |
+
+"Clearly" means that luck would split the broken runs this unevenly less than 5%
+of the time. Five against none is enough.
+
+Two earlier versions of this rule were wrong. The first blocked on one broken run,
+the second on two if the old version had none. Real runs showed the problem: the
+example agent breaks its refund rule now and then before any change, so harmless
+edits were blocked for it, about one in six in a simulation of that agent.
 
 The report also shows how tool use changed between versions. That is evidence
 only, since different isn't always worse.
 
 ## The decision rule
 
-For each case, take the average new score minus the average old score. The gate
-works out the range the overall change plausibly lies in, then:
+It works in two steps, because one number can't answer both questions.
+
+**1. Did the suite as a whole get worse?** For each case, take the average new score
+minus the average old score. The change is the average of those. After each round,
+the gate works out the range the true change plausibly lies in:
 
 | Range of the change | Verdict |
 |---|---|
 | Entirely above the limit (default: a 10-point drop) | Pass; a small confirmed drop is mentioned |
-| Entirely below zero, but reaching past the limit | Block |
-| Anything else | Another round, or review when rounds run out |
+| Entirely below zero, and the change itself is past the limit | Block |
+| Anything else | Another round, or a person when rounds run out |
 
-Four details matter:
+**2. Is one case broken?** An average hides that: one broken case in 50 is only 2
+points. So when the suite is clear, cases that dropped by half or more keep running,
+up to `max_rounds`. Most turn out to be bad luck and stop early. If one can't be
+explained by luck, the change won't pass without a person.
 
-- **The case is the unit, not the run.** Five runs of one case say less than one
-  run of five cases, so runs are averaged within a case first.
+The details that matter:
+
+- **Noise is how much runs of the same case differ.** The question is what the
+  change did to these cases. NIST calls this [benchmark accuracy][nist] and
+  measures its noise the same way (their equation 3). The first version of the
+  gate measured how much the changes differed *between* cases, as if the cases were
+  [a random sample][miller]. That answers another question: what would happen on
+  other inputs like these? A change that breaks 2 cases in 20 then looks like noise.
+  In simulation that was blocked 1% of the time and otherwise left to a person. Now
+  it is blocked 75% of the time.
 - **Looking often needs stricter checks.** Every look is another chance for luck
   to pass as a real change. Each look uses the Pocock level for the planned
-  number of rounds, so all looks together stay within 5%.
+  number of rounds, so all looks together stay near 5%.
 - **No differences is not proof of no difference.** If all runs agree, the usual
-  formula gives a range of zero width. One imaginary disagreeing run is added.
-- **Averages hide a single broken case.** If a case always passed before and
-  never passes now, the gate won't pass the change by itself.
+  formula gives a range of zero width. So one imaginary disagreeing run is added
+  for each version. The hardest agent to judge is one that never failed and now
+  fails one run in ten. With a single imaginary run it passed 7 to 8% of the time,
+  which is more than the promised 5%.
+- **A few unsteady cases say little about the noise.** When most cases always go the
+  same way, the noise is estimated from the few that don't. The Welch–Satterthwaite
+  formula makes the range wider for that.
+- **More cases, more bad luck.** The proof needed to call a case broken grows with
+  the number of cases, or large suites would raise a false alarm every time.
 
-With fewer than 8 cases the gate can block, but never passes by itself.
+With fewer than 8 cases the gate can block, but never passes by itself. Cases that
+the old version never passes don't count, since they can't show a drop.
 
 ### How often is it right?
 
-Simulated agents averaging about 85%, up to 5 rounds, 700 trials per cell.
-`tests/test_decide.py` checks the error rates on every test run.
+Simulated agents, up to 8 rounds, 2,000 comparisons per cell. Most cases always go
+the same way and a few vary, as in the real runs of the example agent. Each cell
+is pass / block / person, then the average number of runs, both versions together.
 
-| True change | 20 cases: pass / block / review | 50 cases: pass / block / review |
-|---|---|---|
-| None | 74% / 2% / 24% | 95% / 3% / 1% |
-| 5 points worse | 24% / 25% / 51% | 40% / 48% / 12% |
-| 10 points worse | 3% / 63% / 34% | 2% / 94% / 4% |
-| 20 points worse | 0% / 95% / 5% | 0% / 100% / 0% |
+| Change | 10 cases | 20 cases | 50 cases |
+|---|---|---|---|
+| None | 74 / 1 / 26% (120) | 95 / 1 / 4% (164) | 99 / 0 / 1% (239) |
+| 5 points worse, within the limit | 19 / 12 / 68% (147) | 42 / 16 / 42% (252) | 76 / 11 / 13% (456) |
+| 10 points worse | 3 / 51 / 47% (136) | 4 / 68 / 29% (215) | 5 / 78 / 17% (372) |
+| 20 points worse | 0 / 95 / 5% (90) | 0 / 100 / 0% (113) | 0 / 100 / 0% (202) |
+| 1 case broken | 0 / 69 / 31% (120) | 0 / 10 / 90% (251) | 0 / 1 / 99% (291) |
+| 3 cases broken | 0 / 100 / 0% (54) | 0 / 100 / 0% (121) | 0 / 12 / 88% (487) |
 
-Small suites send many changes to a person. That is the honest answer: 20 cases
-can't measure small changes.
+`uv run python tests/simulate.py` prints this table, and the same for two other
+kinds of agent: one where every case is a little unsteady, which sends more changes
+to a person, and one that never fails. The tests check the error rates.
+
+Two things to take from it:
+
+- A pass means "not much worse", not "no worse". With 20 cases, a change that costs
+  5 points passes about as often as it goes to a person. Lower `max_drop` or add
+  cases if that matters to you.
+- Small suites send many changes to a person. That is the honest answer: 10 cases
+  can't measure small changes.
+
+[nist]: https://doi.org/10.6028/NIST.AI.800-3
+[miller]: https://arxiv.org/abs/2411.00640
 
 ## Limits and resuming
 
@@ -149,6 +198,7 @@ per model, so the runner treats calls as the scarce resource.
 - Runs are saved under the version's content, the case's content and the round
   number. Starting again finds them and carries on. The same lookup reuses the
   old version's runs in later comparisons.
+- Ctrl-C and SIGTERM stop the round, save what finished and exit as paused.
 - Re-running a comparison gives the same answer. You can't get a lucky pass by
   pressing the button again.
 - Saved runs expire after 7 days, because hosted models change.
@@ -210,8 +260,11 @@ at fakes, which is also the only way to check the end result.
   who wants to cheat could edit the saved runs. The token that sets the status
   is kept from agents, but the gate is a guard against mistakes, not attacks.
 - Running the workflow again on a commit that was approved asks again.
-- The range assumes your cases represent real use. If they don't, a pass means
+- The verdict is about your cases. If they don't represent real use, a pass means
   little.
-- A noisy LLM judge adds noise to both versions. It costs extra rounds but
-  doesn't favour either side.
+- A noisy LLM judge hides part of a drop. If it gets one run in ten wrong either way,
+  a real drop of 10 points measures as 8. So check with code what code can check, and
+  use a lower `max_drop` with a judge.
+- The old version's saved runs can be up to a week old. If the provider changed the
+  model since, that looks like a change in your agent. A lower `reuse_days` helps.
 - Cost and time changes are shown but don't block.

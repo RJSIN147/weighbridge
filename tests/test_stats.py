@@ -7,7 +7,7 @@ from scipy.stats import t
 from weighbridge.stats import chance_of_drop, chance_of_split, t_critical, tail_per_look
 
 
-@pytest.mark.parametrize("df", [1, 2, 7, 19, 60, 500])
+@pytest.mark.parametrize("df", [1, 2.5, 7, 19, 60.3, 500])
 @pytest.mark.parametrize("tail", [0.001, 0.02, 0.05, 0.3])
 def test_t_critical_matches_scipy(tail, df):
     assert t_critical(tail, df) == pytest.approx(t.isf(tail, df), rel=1e-8)

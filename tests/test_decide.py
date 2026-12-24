@@ -1,7 +1,7 @@
 import math
 
 import pytest
-from simulate import breaks, erratic, outcomes, steady, unchanged, worse_by
+from simulate import breaks, erratic, flawless, outcomes, steady, unchanged, worse_by
 
 from weighbridge.decide import (
     BrokenRule,
@@ -165,6 +165,13 @@ def test_a_drop_at_the_limit_rarely_passes(agent, count):
     assert rarely(outcomes(agent, count, worse_by(0.10))[Verdict.PASS])
 
 
+@pytest.mark.parametrize("count", [10, 20])
+def test_an_agent_that_never_failed_gets_no_free_pass(count):
+    """With no failures in the first rounds, it looks as if nothing could be wrong."""
+    result = outcomes(flawless, count, worse_by(0.10), trials=2000)
+    assert rarely(result[Verdict.PASS], trials=2000)
+
+
 @pytest.mark.parametrize("agent", [steady, erratic])
 def test_large_drops_are_caught(agent):
     assert outcomes(agent, 20, worse_by(0.20))[Verdict.BLOCK] >= 0.95
@@ -189,8 +196,5 @@ def test_an_agent_that_sometimes_breaks_a_critical_rule_is_not_blocked_for_it():
 
 
 def test_a_case_that_now_always_breaks_a_critical_rule_is_blocked():
-    def perfect(rng, count):
-        return [1.0] * count
-
-    assert outcomes(perfect, 50, breaks(1), trials=100)[Verdict.REVIEW] == 1
-    assert outcomes(perfect, 50, breaks(1), trials=100, critical=True)[Verdict.BLOCK] == 1
+    assert outcomes(flawless, 50, breaks(1), trials=100)[Verdict.REVIEW] == 1
+    assert outcomes(flawless, 50, breaks(1), trials=100, critical=True)[Verdict.BLOCK] == 1

@@ -23,7 +23,7 @@ SUSPECT_DROP = 0.5
 
 # How many cases may look broken by luck, on average, in a whole suite of the
 # most erratic cases there are. Real cases are steadier, so it's far less often.
-MAX_FALSE_ALARMS = 0.2
+MAX_FALSE_ALARMS = 0.25
 
 
 class Verdict(StrEnum):
@@ -51,12 +51,6 @@ class CaseScores:
     @property
     def change(self) -> float:
         return _mean(self.candidate) - _mean(self.baseline)
-
-    @property
-    def noise(self) -> float:
-        """How uncertain `change` is, because runs of the same case differ."""
-        old, new = self.baseline, self.candidate
-        return _variance(old) / len(old) + _variance(new) / len(new)
 
     @property
     def is_suspect(self) -> bool:
@@ -119,14 +113,26 @@ def change_range(cases: Sequence[CaseScores], limits: Limits) -> tuple[float, fl
     average = _mean([case.change for case in cases])
     if count < 2 or rounds < 2:
         return average, -1.0, 1.0
-    # Seeing no differences is not proof that there are none. Adding one
-    # imaginary run that disagreed keeps the range honest when all runs agree.
-    noise = sum(case.noise for case in cases) / count**2 + 1 / (count * rounds) ** 2
+    noise, freedom = _noise([runs for case in cases for runs in (case.baseline, case.candidate)])
+    # Seeing no differences is not proof that there are none. One imaginary run
+    # per version that disagreed keeps the range honest when all runs agree.
+    noise += 2 / rounds**2
     tail = tail_per_look(1 - limits.confidence, limits.min_rounds, limits.max_rounds)
-    # Usually only a few cases vary, so this uses far fewer degrees of freedom
-    # than the number of runs would suggest.
-    margin = t_critical(tail, count - 1) * math.sqrt(noise)
+    margin = t_critical(tail, freedom or count - 1) * math.sqrt(noise) / count
     return average, max(-1.0, average - margin), min(1.0, average + margin)
+
+
+def _noise(groups: Sequence[Sequence[float]]) -> tuple[float, float]:
+    """The variance of a sum of averages, and how many degrees of freedom it has.
+
+    The second number is Welch and Satterthwaite's. If only a few cases vary, the
+    noise is itself only roughly known, and this makes the range wider for it.
+    """
+    parts = [(_variance(runs) / len(runs), len(runs) - 1) for runs in groups]
+    total = sum(part for part, _ in parts)
+    if not total:
+        return 0.0, 0.0
+    return total, total**2 / sum(part**2 / freedom for part, freedom in parts)
 
 
 def decide(
@@ -210,7 +216,5 @@ def _mean(values: Sequence[float]) -> float:
 
 
 def _variance(values: Sequence[float]) -> float:
-    if len(values) < 2:
-        return 0.0
     average = _mean(values)
     return sum((value - average) ** 2 for value in values) / (len(values) - 1)
