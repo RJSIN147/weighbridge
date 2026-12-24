@@ -24,6 +24,7 @@ COMMAND = re.compile(
 STATES = {
     "pass": "success",
     "unchanged": "success",
+    "first": "success",
     "block": "failure",
     "review": "pending",
     "paused": "pending",

@@ -14,13 +14,13 @@ from pathlib import Path
 from . import __version__
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
 from .decide import Decision, Verdict
-from .evidence import Report, build_report, unchanged_report
+from .evidence import Report, build_report, skipped_report
 from .report import for_terminal, points, render
 from .runner import Comparison
 from .store import PersonDecision, Store
-from .versions import Version, data_folder, resolve
+from .versions import NoConfig, Version, data_folder, resolve
 
-EXIT_CODES = {"pass": 0, "unchanged": 0, "block": 1, "review": 3, "paused": 75}
+EXIT_CODES = {"pass": 0, "unchanged": 0, "first": 0, "block": 1, "review": 3, "paused": 75}
 EXIT_PROBLEM = 2
 
 STARTER_CONFIG = """\
@@ -141,15 +141,17 @@ def _check(args: argparse.Namespace) -> int:
 def _compare(args: argparse.Namespace) -> int:
     project = args.project.resolve()
     _load_env_file(project)
-    own = load_config(project) if (project / CONFIG_NAME).exists() else None
-    baseline = resolve(args.baseline, project, own.agent if own else None)
-    candidate = resolve(args.candidate, project, baseline.agent)
+    baseline, candidate = _resolve_both(args.baseline, args.candidate, project)
     suite, grading_edited = _choose_suite(baseline, candidate, args.grade_with)
     data = data_folder(project)
     store = Store(data / "weighbridge.db")
     try:
-        if baseline.fingerprint == candidate.fingerprint and not args.force:
-            report = unchanged_report(suite, baseline, candidate, grading_edited=grading_edited)
+        if not baseline.has_agent:
+            report = skipped_report("first", suite, baseline, candidate)
+        elif baseline.fingerprint == candidate.fingerprint and not args.force:
+            report = skipped_report(
+                "unchanged", suite, baseline, candidate, grading_edited=grading_edited
+            )
         else:
             print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
             outcome = Comparison(
@@ -173,6 +175,19 @@ def _compare(args: argparse.Namespace) -> int:
         return _exit_code(report, decision)
     finally:
         store.close()
+
+
+def _resolve_both(old: str, new: str, project: Path) -> tuple[Version, Version]:
+    """A version without a config borrows the other's `agent` section."""
+    try:
+        candidate = resolve(new, project)
+        baseline = resolve(old, project, candidate.agent)
+    except NoConfig:
+        baseline = resolve(old, project)
+        candidate = resolve(new, project, baseline.agent)
+    if not candidate.has_agent:
+        raise ConfigError(f"{new} has no agent: the files listed in agent.paths are missing")
+    return baseline, candidate
 
 
 def _choose_suite(baseline: Version, candidate: Version, grade_with: str) -> tuple[Suite, bool]:

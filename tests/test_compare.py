@@ -30,6 +30,30 @@ def test_an_unchanged_agent_costs_nothing(project):
     assert project.calls("old") == project.calls("new") == []
 
 
+def test_adding_the_agent_has_nothing_to_compare_with(project, capsys):
+    for path in (project.root / "old").iterdir():
+        path.unlink()
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "first")
+    assert "first version" in capsys.readouterr().out
+    assert project.calls("new") == []
+
+
+def test_adding_the_config_to_an_agent_that_exists_compares_it(project):
+    for name in ("weighbridge.yaml", "cases.yaml"):
+        (project.root / "old" / name).unlink()
+    project.behave("new", rate=0.2)
+    assert project.compare()[0] == 1
+
+
+def test_removing_the_config_does_not_escape_the_gate(project):
+    for name in ("weighbridge.yaml", "cases.yaml"):
+        (project.root / "new" / name).unlink()
+    project.behave("new", rate=0.2)
+    code, report = project.compare()
+    assert (code, report["grading_edited"]) == (1, True)
+
+
 def test_force_runs_an_unchanged_agent_twice(project):
     code, _ = project.compare("--force")
     assert code == 0

@@ -16,6 +16,7 @@ HEADLINES = {
     "review": "🔎 Needs a person",
     "paused": "⏸️ Paused",
     "unchanged": "✅ Pass: the agent didn't change",
+    "first": "✅ Pass: first version of the agent",
 }
 MAX_CASES_SHOWN = 5
 

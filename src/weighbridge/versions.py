@@ -13,6 +13,11 @@ from .config import CONFIG_NAME, AgentConfig, ConfigError, digest, hash_tree, lo
 from .process import child_env
 
 DATA_FOLDER = ".weighbridge"
+NO_AGENT = "none"
+
+
+class NoConfig(ConfigError):
+    """This version has no weighbridge.yaml."""
 
 
 @dataclass(frozen=True)
@@ -22,6 +27,10 @@ class Version:
     agent: AgentConfig
     fingerprint: str
     commit: str | None = None
+
+    @property
+    def has_agent(self) -> bool:
+        return self.fingerprint != NO_AGENT
 
     @property
     def label(self) -> str:
@@ -42,7 +51,8 @@ def resolve(spec: str, project: Path, fallback: AgentConfig | None = None) -> Ve
     """Find the version called `spec`: a folder if one exists, otherwise a git ref.
 
     `fallback` is used when that version has no config of its own, which is
-    normal for a pull request that is only now adding Weighbridge.
+    normal for a pull request that is only now adding Weighbridge. If the
+    agent's files aren't there either, the version has no agent to run.
     """
     folder = (project / spec).resolve()
     commit = None
@@ -50,10 +60,12 @@ def resolve(spec: str, project: Path, fallback: AgentConfig | None = None) -> Ve
         commit, folder = _checkout(spec, project)
     if (folder / CONFIG_NAME).exists():
         agent = load_config(folder).agent
-    elif fallback is not None:
+    elif fallback is None:
+        raise NoConfig(f"{spec} has no {CONFIG_NAME}")
+    elif all((folder / name).exists() for name in fallback.paths):
         agent = fallback
     else:
-        raise ConfigError(f"{spec} has no {CONFIG_NAME}")
+        return Version(spec, folder, fallback, NO_AGENT, commit)
     return Version(spec, folder, agent, _fingerprint(folder, agent), commit)
 
 

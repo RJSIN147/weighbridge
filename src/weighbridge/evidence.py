@@ -17,7 +17,11 @@ from .redact import redact_all
 from .runner import SIDES, Collected, Outcome, ScoredRun, Side, comparison_id
 from .versions import Version
 
-ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged"]
+ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged", "first"]
+SKIPPED: dict[ReportVerdict, str] = {
+    "unchanged": "The agent's files, command and settings are the same in both versions",
+    "first": "The old version has no agent to compare with. Comparisons start with the next change",
+}
 
 
 class RunView(BaseModel):
@@ -139,14 +143,20 @@ def build_report(
     return Report.model_validate(redact_all(report.model_dump(), os.environ))
 
 
-def unchanged_report(
-    suite: Suite, baseline: Version, candidate: Version, *, grading_edited: bool = False
+def skipped_report(
+    verdict: ReportVerdict,
+    suite: Suite,
+    baseline: Version,
+    candidate: Version,
+    *,
+    grading_edited: bool = False,
 ) -> Report:
+    """A report for when there is nothing to run."""
     empty: Collected = {}
     return Report(
         id=comparison_id(baseline, candidate, suite, empty),
-        verdict="unchanged",
-        reason="The agent's files, command and settings are the same in both versions",
+        verdict=verdict,
+        reason=SKIPPED[verdict],
         baseline=_totals(baseline, "baseline", empty),
         candidate=_totals(candidate, "candidate", empty),
         candidate_commit=candidate.commit,
