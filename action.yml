@@ -16,12 +16,15 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@v6
+    - uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: false
 
     # Finished runs carry over, so a paused comparison continues next time.
-    - uses: actions/cache/restore@v4
+    # The * matters: after a killed job, the newest runs are in a second file.
+    - uses: actions/cache/restore@v6
       with:
-        path: ${{ inputs.project }}/.weighbridge/weighbridge.db
+        path: ${{ inputs.project }}/.weighbridge/weighbridge.db*
         key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: weighbridge-
 
@@ -46,8 +49,8 @@ runs:
         case "$code" in 3|75) exit 0 ;; *) exit "$code" ;; esac
 
     # Also after a block or a cancelled job, which is when saved runs matter most.
-    - uses: actions/cache/save@v4
+    - uses: actions/cache/save@v6
       if: always()
       with:
-        path: ${{ inputs.project }}/.weighbridge/weighbridge.db
+        path: ${{ inputs.project }}/.weighbridge/weighbridge.db*
         key: weighbridge-${{ github.run_id }}-${{ github.run_attempt }}
