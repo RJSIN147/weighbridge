@@ -133,6 +133,8 @@ class DeepEvalScorer(Strict):
     api_key_env: str = "OPENAI_API_KEY"
     metrics: list[DeepEvalMetric] = Field(min_length=1)
     pass_at: float | None = Field(default=None, gt=0, le=1)
+    # Sent to the judge as they are, for example max_completion_tokens.
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
 Scorer = Annotated[CommandScorer | DeepEvalScorer, Field(discriminator="type")]

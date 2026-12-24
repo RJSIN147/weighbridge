@@ -15,7 +15,7 @@ from typing import Literal
 
 from .budget import Pacer, Paused
 from .checks import read_expected_files, run_checks
-from .config import Case, ConfigError, Suite, digest
+from .config import BudgetConfig, Case, ConfigError, RunnerConfig, Suite, digest
 from .decide import CaseScores, Decision, Verdict, decide
 from .process import ProcessGroup
 from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
@@ -79,6 +79,7 @@ class Comparison:
         self._processes = ProcessGroup()
         self._pacer = pacer or Pacer(suite.config.budget, store, max_wait=settings.max_wait_seconds)
         self._scorer = build_scorer(suite, self._processes)
+        self._judge_pacer = Pacer(BudgetConfig(), store, max_wait=settings.max_wait_seconds)
         self._limits = suite.config.limits.to_limits()
         self._not_before = time.time() - settings.reuse_days * 86400
         self._fresh = 0
@@ -164,8 +165,7 @@ class Comparison:
 
     def _run_until_saved(self, side: Side, case: Case, number: int) -> None:
         """Run once, retrying only when the provider was at fault."""
-        settings = self._suite.config.runner
-        failures, waited = 0, 0.0
+        patience = _Patience(self._pacer, self._suite.config.runner)
         while True:
             reservation = self._pacer.start()
             usage = Usage()
@@ -185,18 +185,7 @@ class Comparison:
                     seconds=seconds,
                 )
                 return
-            refused = f"the provider refused: {error.message}"
-            if error.retry_after is not None:
-                # The provider said when to come back, so this isn't a failure to count.
-                waited += error.retry_after
-                if waited > settings.max_wait_seconds:
-                    raise Paused(refused, time.time() + error.retry_after)
-                self._pacer.hold(error.retry_after)
-                continue
-            failures += 1
-            if failures > settings.retries:
-                raise Paused(refused)
-            self._pacer.wait(2 ** (failures - 1) * random.uniform(0.5, 1.5))
+            patience.wait(f"the provider refused: {error.message}", error.retry_after)
 
     def _run_agent(
         self, side: Side, case: Case, number: int
@@ -250,7 +239,11 @@ class Comparison:
     def _score_round(self, number: int) -> dict[str, dict[Side, ScoredRun]]:
         jobs = [(case, side) for case in self._suite.cases for side in SIDES]
         with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
-            scored = list(pool.map(lambda job: self._score(job[0], job[1], number), jobs))
+            try:
+                scored = list(pool.map(lambda job: self._score(job[0], job[1], number), jobs))
+            except BaseException:
+                self._judge_pacer.stop()
+                raise
         result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in self._suite.cases}
         for (case, side), item in zip(jobs, scored, strict=True):
             result[case.id][side] = item
@@ -277,16 +270,40 @@ class Comparison:
             return Score(0.0, checks, failed[0].name)
         if self._scorer is None:
             return Score(1.0, checks, "")
-        retries = self._suite.config.runner.retries
-        for attempt in range(retries + 1):
+        patience = _Patience(self._judge_pacer, self._suite.config.runner)
+        while True:
+            reservation = self._judge_pacer.start()
             try:
                 value, reason = self._scorer(case, run.result)
                 return Score(value, checks, reason)
             except ScorerUnavailable as error:
-                if attempt == retries:
-                    raise Paused(f"the scorer isn't available: {error}") from error
-                self._pacer.wait(2**attempt)
-        raise AssertionError("unreachable")
+                patience.wait(f"the scorer isn't available: {error}", error.retry_after)
+            finally:
+                self._judge_pacer.finish(reservation, Usage())
+
+
+class _Patience:
+    """Decides whether to try again when a provider, not the agent, was at fault."""
+
+    def __init__(self, pacer: Pacer, settings: RunnerConfig) -> None:
+        self._pacer = pacer
+        self._settings = settings
+        self._failures = 0
+        self._waited = 0.0
+
+    def wait(self, problem: str, retry_after: float | None) -> None:
+        """Return when it's worth trying again, or pause the comparison."""
+        if retry_after is not None:
+            # The provider said when to come back, so this isn't a failure to count.
+            self._waited += retry_after
+            if self._waited > self._settings.max_wait_seconds:
+                raise Paused(problem, time.time() + retry_after)
+            self._pacer.hold(retry_after)
+            return
+        self._failures += 1
+        if self._failures > self._settings.retries:
+            raise Paused(problem)
+        self._pacer.wait(2 ** (self._failures - 1) * random.uniform(0.5, 1.5))
 
 
 def _scores(sides: dict[Side, list[ScoredRun]]) -> CaseScores:

@@ -15,15 +15,23 @@ pytest.importorskip("deepeval")
 @pytest.fixture
 def judge(monkeypatch):
     """A local stand-in for an OpenAI-compatible API."""
-    server_state = {"status": 200, "content": '{"score": 8, "reason": "fine"}', "seen": []}
+    server_state = {
+        "status": 200,
+        "content": '{"score": 8, "reason": "fine"}',
+        "seen": [],
+        "headers": {},
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            server_state["seen"].append(json.loads(body)["messages"][0]["content"])
+            server_state["body"] = json.loads(body)
+            server_state["seen"].append(server_state["body"]["messages"][0]["content"])
             message = {"message": {"content": server_state["content"]}}
             reply = json.dumps({"choices": [message]}).encode()
             self.send_response(server_state["status"])
+            for name, value in server_state["headers"].items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(reply)
 
@@ -67,9 +75,21 @@ def test_pass_at_turns_the_score_into_pass_or_fail(judge):
 
 
 def test_a_busy_judge_is_not_a_bad_score(judge):
-    judge["status"] = 429
-    with pytest.raises(ScorerUnavailable):
+    judge["status"], judge["headers"] = 429, {"retry-after": "7"}
+    with pytest.raises(ScorerUnavailable) as error:
         score(judge)
+    assert error.value.retry_after == 7
+
+
+def test_a_judge_that_talks_nonsense_is_not_a_bad_score(judge):
+    judge["content"] = "I think it is quite good"
+    with pytest.raises(ScorerUnavailable, match="valid JSON"):
+        score(judge)
+
+
+def test_options_reach_the_judge(judge):
+    score(judge, options={"max_completion_tokens": 300})
+    assert judge["body"]["max_completion_tokens"] == 300
 
 
 def test_a_missing_key_is_explained(judge, monkeypatch):

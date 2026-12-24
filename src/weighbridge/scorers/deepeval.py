@@ -64,7 +64,10 @@ def deepeval_scorer(settings: DeepEvalScorer) -> ScoreFunction:
                 model=judge,
                 async_mode=False,
             )
-            metric.measure(test_case, _show_indicator=False)
+            try:
+                metric.measure(test_case, _show_indicator=False)
+            except ValueError as error:
+                raise ScorerUnavailable("the judge's answer wasn't valid JSON") from error
             values.append(float(metric.score))
             reasons.append(f"{wanted.name} {metric.score:.2f}: {metric.reason}")
         if settings.pass_at is not None:
@@ -79,6 +82,7 @@ def _ask(settings: DeepEvalScorer, key: str, prompt: str, *, as_json: bool) -> s
         "model": settings.model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
+        **settings.options,
     }
     if as_json:
         body["response_format"] = {"type": "json_object"}
@@ -97,8 +101,15 @@ def _ask(settings: DeepEvalScorer, key: str, prompt: str, *, as_json: bool) -> s
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")[:300]
         if error.code == 429 or error.code >= 500:
-            raise ScorerUnavailable(f"HTTP {error.code}: {detail}") from error
+            raise ScorerUnavailable(f"HTTP {error.code}: {detail}", _seconds(error)) from error
         raise ConfigError(f"the DeepEval judge refused, HTTP {error.code}: {detail}") from error
     except OSError as error:
         raise ScorerUnavailable(str(error)) from error
     return str(reply["choices"][0]["message"]["content"])
+
+
+def _seconds(error: urllib.error.HTTPError) -> float | None:
+    try:
+        return float(error.headers.get("retry-after", ""))
+    except ValueError:
+        return None
