@@ -43,12 +43,18 @@ weighbridge check      # checks them, and says how many runs a comparison can ta
 weighbridge compare    # compares your working copy with main
 ```
 
-To see it work on a real agent, put a free [Groq](https://console.groq.com) key in `.env` as
-`GROQ_API_KEY`, then:
+To see every verdict in a few seconds without an API key, clone this repository and try the
+[practice agent](examples/practice_agent), which makes mistakes at a known rate:
 
 ```sh
-cd examples/support_agent
-./try_change.sh kinder
+examples/try_change.sh practice_agent careless
+```
+
+The [support agent](examples/support_agent) is a real one. Put a free
+[Groq](https://console.groq.com) key in `.env` as `GROQ_API_KEY`, then:
+
+```sh
+examples/try_change.sh support_agent kinder
 ```
 
 ## Connect your agent

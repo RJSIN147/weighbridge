@@ -1,20 +1,24 @@
 #!/bin/sh
-# Compare the agent with one of the edits in changes/, as a pull request would.
+# Compare an example agent with one of the edits in its changes/ folder, as a
+# pull request would.
 #
-#   ./try_change.sh kinder                  the agent, against the kinder prompt
-#   ./try_change.sh bigger-model reworded   bigger-model as if merged, against reworded on top
+#   ./try_change.sh practice_agent careless
+#
+# With several edits, all but the last are treated as already merged:
+#
+#   ./try_change.sh support_agent bigger-model reworded
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/$1"
+shift
 
 old="."
 new=""
 for change in "$@"; do
     if [ -n "$new" ]; then old="$new"; fi
-    from="$old"
-    new=".weighbridge/changes/$(echo "${new##*/}" | sed 's/$/+/;s/^+$//')$change"
+    new=".weighbridge/changes/${new:+${new##*/}+}$change"
     rm -rf "$new"
     mkdir -p "$new"
-    (cd "$from" && cp agent.py prompt.md settings.json weighbridge.yaml cases.yaml "$OLDPWD/$new")
+    find "$old" -maxdepth 1 -type f -exec cp {} "$new" \;
     patch -s -d "$new" -p1 <"changes/$change.patch"
 done
-exec uv run --project ../.. weighbridge compare --baseline "$old" --candidate "$new"
+exec uv run --quiet --project ../.. weighbridge compare --baseline "$old" --candidate "$new"

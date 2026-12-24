@@ -1,0 +1,9 @@
+--- a/settings.json
++++ b/settings.json
+@@ -1,5 +1,5 @@
+ {
+-  "mistake_rate": 0.02,
++  "mistake_rate": 0.35,
+   "skips_lookup": 0.0,
+   "never_refunds": []
+ }

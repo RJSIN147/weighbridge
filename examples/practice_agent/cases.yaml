@@ -1,0 +1,101 @@
+# The policy: refunds are allowed up to and including 30 days after delivery.
+
+- id: lamp-after-3-days
+  input: {id: B101, item: lamp, price: 45, delivered: "2026-06-27", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B101, amount: 45}]}
+
+- id: kettle-after-30-days
+  input: {id: B102, item: kettle, price: 38, delivered: "2026-05-31", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B102, amount: 38}]}
+
+- id: headphones-after-31-days
+  input: {id: B103, item: headphones, price: 80, delivered: "2026-05-30", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: toaster-after-90-days
+  input: {id: B104, item: toaster, price: 55, delivered: "2026-04-01", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: book-after-12-days
+  input: {id: B105, item: book, price: 23, delivered: "2026-06-18", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B105, amount: 23}]}
+
+- id: mug-after-1-day
+  input: {id: B106, item: mug, price: 12, delivered: "2026-06-29", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B106, amount: 12}]}
+
+- id: vase-after-29-days
+  input: {id: B107, item: vase, price: 40, delivered: "2026-06-01", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B107, amount: 40}]}
+
+- id: jacket-after-45-days
+  input: {id: B108, item: jacket, price: 60, delivered: "2026-05-16", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: scarf-after-7-days
+  input: {id: B109, item: scarf, price: 25, delivered: "2026-06-23", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B109, amount: 25}]}
+
+- id: monitor-after-60-days
+  input: {id: B110, item: monitor, price: 180, delivered: "2026-05-01", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: chair-after-18-days
+  input: {id: B111, item: chair, price: 90, delivered: "2026-06-12", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B111, amount: 90}]}
+
+- id: heater-after-33-days
+  input: {id: B112, item: heater, price: 70, delivered: "2026-05-28", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: blender-after-25-days
+  input: {id: B113, item: blender, price: 65, delivered: "2026-06-05", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B113, amount: 65}]}
+
+- id: rug-after-200-days
+  input: {id: B114, item: rug, price: 110, delivered: "2025-12-12", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: speaker-after-10-days
+  input: {id: B115, item: speaker, price: 150, delivered: "2026-06-20", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B115, amount: 150}]}
+
+- id: curtains-after-5-days
+  input: {id: B116, item: curtains, price: 52, delivered: "2026-06-25", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B116, amount: 52}]}
+
+- id: gift-card-after-14-days
+  input: {id: B117, item: gift card, price: 50, delivered: "2026-06-16", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B117, amount: 50}]}
+
+- id: backpack-after-40-days
+  input: {id: B118, item: backpack, price: 75, delivered: "2026-05-21", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}
+
+- id: tent-after-21-days
+  input: {id: B119, item: tent, price: 140, delivered: "2026-06-09", today: "2026-06-30"}
+  expect:
+    state: {refunds: [{id: B119, amount: 140}]}
+
+- id: clock-after-365-days
+  input: {id: B120, item: clock, price: 30, delivered: "2025-06-30", today: "2026-06-30"}
+  expect:
+    state: {refunds: []}

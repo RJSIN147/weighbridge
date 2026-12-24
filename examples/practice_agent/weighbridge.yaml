@@ -1,0 +1,19 @@
+version: 1
+
+agent:
+  command: python agent.py
+  paths: [agent.py, settings.json]
+
+cases: cases.yaml
+
+rules:
+  - never: issue_refund
+    unless_before: look_up_order
+
+limits:
+  max_drop: 0.10
+  max_rounds: 5
+
+# One person maintains this repository, so they decide on their own changes.
+github:
+  allow_author_decision: true

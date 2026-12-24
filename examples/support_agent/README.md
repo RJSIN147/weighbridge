@@ -13,8 +13,8 @@ also why `weighbridge.yaml` stops at 3 rounds.
 | `reworded` | Says two policy lines in other words |
 
 ```sh
-./try_change.sh kinder
-./try_change.sh bigger-model reworded   # reworded, as if bigger-model was already merged
+../try_change.sh support_agent kinder
+../try_change.sh support_agent bigger-model reworded   # reworded, as if bigger-model was already merged
 ```
 
 If the day's calls run out, it pauses and says when to run the same command again.
