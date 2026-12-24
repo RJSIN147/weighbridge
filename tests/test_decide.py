@@ -102,6 +102,13 @@ def test_small_suites_never_pass_by_themselves():
     assert "Only 7 cases" in decision.reason
 
 
+def test_cases_that_always_fail_do_not_count_towards_a_pass():
+    cases = suite((7, [1] * 4, [1] * 4), (13, [0] * 4, [0] * 4))
+    decision = final(cases)
+    assert decision.verdict == Verdict.REVIEW
+    assert "only ever passes 7 of 20 cases" in decision.reason
+
+
 def broke(old, new):
     """`old` and `new` say how many runs of case-0, case-1… broke the rule."""
     return [

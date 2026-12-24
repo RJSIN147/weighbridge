@@ -188,8 +188,12 @@ def settle(
         doubt = f"{len(broken)} case{'s' if len(broken) > 1 else ''} got much worse"
     elif more_often := [rule for rule in broken_rules if rule.new > rule.old]:
         doubt = f"The new version broke a critical rule, which may be luck: {more_often[0]}"
-    elif decision.verdict == Verdict.PASS and len(cases) < MIN_CASES_TO_PASS:
+    elif len(cases) < MIN_CASES_TO_PASS:
         doubt = f"Only {len(cases)} cases; at least {MIN_CASES_TO_PASS} are needed to pass"
+    elif (useful := sum(_mean(case.baseline) > 0 for case in cases.values())) < MIN_CASES_TO_PASS:
+        # A case that already always fails can't show that anything got worse.
+        doubt = f"The old version only ever passes {useful} of {len(cases)} cases;"
+        doubt += f" it takes at least {MIN_CASES_TO_PASS} to tell"
     else:
         return decision
     return replace(decision, verdict=Verdict.REVIEW, reason=doubt, broken_cases=broken)

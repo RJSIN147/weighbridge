@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -12,7 +13,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .decide import Limits
-from .matching import unknown_conditions
+from .matching import missing_dollars, unknown_conditions
 
 CONFIG_NAME = "weighbridge.yaml"
 
@@ -59,6 +60,13 @@ class Rule(Strict):
         _reject_unknown(self.with_)
         return self
 
+    @property
+    def tools(self) -> set[str]:
+        """The tools this rule needs to recognise to check anything."""
+        before = self.unless_before
+        named = {self.never, before.tool if isinstance(before, ToolMatch) else before}
+        return {tool for tool in named if tool} | set(self.at_most or ()) | set(self.order or ())
+
     def _set(self, name: str) -> bool:
         return getattr(self, name) is not None
 
@@ -77,7 +85,9 @@ class OutputCheck(Strict):
     @field_validator("contains", "not_contains", mode="before")
     @classmethod
     def _one_or_many(cls, value: Any) -> Any:
-        return [value] if isinstance(value, str) else value
+        items = value if isinstance(value, list) else [value]
+        # YAML reads an unquoted 30 as a number.
+        return [str(item) if type(item) in (int, float) else item for item in items]
 
 
 class FileCheck(Strict):
@@ -201,14 +211,20 @@ class Suite(BaseModel):
     config: Config
     cases: tuple[Case, ...]
 
+    def missing_dollars(self) -> list[str]:
+        """Conditions that look like they lost their `$`, and so would never match."""
+        rules = [*self.config.rules, *(rule for case in self.cases for rule in case.rules)]
+        expected = [case.expect.model_dump() for case in self.cases]
+        return sorted(missing_dollars([*(rule.model_dump() for rule in rules), *expected]))
+
     def scoring_hash(self, case: Case) -> str:
         """Changes when anything that affects this case's score changes."""
         scorer = self.config.scorer.model_dump() if self.config.scorer else None
         if isinstance(self.config.scorer, CommandScorer):
-            scorer = {
-                **(scorer or {}),
-                "files": _files_named_in(self.config.scorer.command, self.root),
-            }
+            # Editing the scorer's script has to rescore the runs.
+            scripts = files_named_in(self.config.scorer.command, self.root)
+            files = {name: hash_tree(path) for name, path in scripts.items()}
+            scorer = {**(scorer or {}), "files": files}
         return digest(
             {
                 "case": case.model_dump(by_alias=True, exclude={"note"}),
@@ -251,15 +267,21 @@ IGNORED_FOLDERS = {
 }
 
 
-def hash_tree(path: Path) -> str:
-    """Hash a file or folder by content.
+def list_files(folder: Path) -> list[Path]:
+    """Every file in a folder. In a git repository, files git ignores are left out.
 
-    In a git repository, files git ignores are skipped. Otherwise an agent that
-    writes a log or cache would look like a new version after every run.
+    Otherwise an agent that writes a log or cache would look like a new version
+    after every run.
     """
+    return _known_to_git(folder) or _walk(folder)
+
+
+def hash_tree(path: Path, skip: Collection[Path] = ()) -> str:
+    """Hash a file or folder by content."""
     result = hashlib.sha256()
-    files = [path] if path.is_file() else _known_to_git(path) or _walk(path)
-    for file in files:
+    for file in [path] if path.is_file() else list_files(path):
+        if file in skip:
+            continue
         name = file.relative_to(path).as_posix() if file != path else file.name
         content = str(file.readlink()).encode() if file.is_symlink() else file.read_bytes()
         result.update(f"{name}\0{len(content)}\0".encode())
@@ -290,10 +312,9 @@ def _walk(folder: Path) -> list[Path]:
     return found
 
 
-def _files_named_in(command: str, root: Path) -> dict[str, str]:
-    """Hash the scripts a command mentions, so editing one rescores the runs."""
-    named = {part: root / part for part in command.split() if (root / part).is_file()}
-    return {name: hash_tree(path) for name, path in named.items()}
+def files_named_in(command: str, root: Path) -> dict[str, Path]:
+    """The scripts a command mentions."""
+    return {part: root / part for part in command.split() if (root / part).is_file()}
 
 
 def _reject_unknown(value: Any) -> None:

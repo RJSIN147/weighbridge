@@ -10,10 +10,10 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple, TypeVar
 
@@ -42,6 +42,17 @@ T = TypeVar("T")
 
 # After this many failed runs in a row, check that the old version still works.
 CHECK_AFTER_CRASHES = 3
+
+
+class NothingWorks(ConfigError):
+    """The reference version failed on every case."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(
+            "the old version failed on every case, so there is nothing to compare with."
+            f" The first problem was:\n{problem}"
+        )
+        self.problem = problem
 
 
 class RunResult(NamedTuple):
@@ -78,6 +89,14 @@ class Outcome:
     paused: Paused | None = None
 
 
+@dataclass(frozen=True)
+class Tried:
+    """One run of every case, by a single version."""
+
+    runs: Mapping[str, ScoredRun] = field(default_factory=dict)
+    fresh_runs: int = 0
+
+
 class Comparison:
     def __init__(
         self,
@@ -109,11 +128,26 @@ class Comparison:
         self._crashes = 0
         self._check_after = CHECK_AFTER_CRASHES
 
-    def run(self) -> Outcome:
+    def try_once(self) -> Tried:
+        """Run the old version once on every case. A comparison reuses these runs."""
+        self._set_up()
+        try:
+            with self._gentle_interrupts():
+                self._run_round(1, self._suite.cases, ["baseline"])
+                self._check_baseline_works()
+                scored = self._score_round(1, self._suite.cases, ["baseline"])
+        except KeyboardInterrupt:
+            raise Paused("stopped by you") from None
+        return Tried({case: sides["baseline"] for case, sides in scored.items()}, self._fresh)
+
+    def _set_up(self) -> None:
         for version in self._versions.values():
             if version.agent.setup:
                 self._on_progress(f"setting up {version.label}")
             run_setup(version, self._data)
+
+    def run(self) -> Outcome:
+        self._set_up()
         collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
         rounds = 0
         decision: Decision | None = None
@@ -191,12 +225,12 @@ class Comparison:
         slot = f"repeat-{number}" if same and side == "candidate" else str(number)
         return RunKey(versions[side].fingerprint, self._suite.input_hash(case), slot)
 
-    def _run_round(self, number: int, cases: Sequence[Case]) -> None:
+    def _run_round(self, number: int, cases: Sequence[Case], sides: Sequence[Side] = SIDES) -> None:
         jobs = []
         for position, case in enumerate(cases):
             # Take turns going first, so a slow spell at the provider hits both.
             order = SIDES if position % 2 else SIDES[::-1]
-            jobs += [(side, case) for side in order]
+            jobs += [(side, case) for side in order if side in sides]
         jobs = [
             (side, case)
             for side, case in jobs
@@ -328,21 +362,19 @@ class Comparison:
         if all(run is not None and run.status != "ok" for run in runs):
             other = [self._key("candidate", case, 1) for case in self._suite.cases]
             self._store.forget_runs([*keys, *other])
-            problem = runs[0].problem if runs[0] else ""
-            raise ConfigError(
-                "the old version failed on every case, so there is nothing to compare with."
-                f" The first problem was:\n{problem}"
-            )
+            raise NothingWorks(runs[0].problem if runs[0] else "")
 
     # Scoring
 
-    def _score_round(self, number: int, cases: Sequence[Case]) -> dict[str, dict[Side, ScoredRun]]:
+    def _score_round(
+        self, number: int, cases: Sequence[Case], sides: Sequence[Side] = SIDES
+    ) -> dict[str, dict[Side, ScoredRun]]:
         result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in cases}
         with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
             jobs = {
                 pool.submit(self._score, case, side, number): (case, side)
                 for case in cases
-                for side in SIDES
+                for side in sides
             }
             try:
                 for done, future in enumerate(self._as_done(jobs), 1):

@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel
 
+from .budget import Paused
 from .checks import Check
 from .config import Suite
 from .decide import Verdict
 from .matching import as_text
 from .protocol import Action
 from .redact import redact_all
-from .runner import SIDES, Collected, Outcome, ScoredRun, Side, comparison_id
+from .runner import SIDES, Collected, Outcome, ScoredRun, Side, Tried, comparison_id
 from .versions import Version
 
 ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged", "first"]
 SKIPPED: dict[ReportVerdict, str] = {
     "unchanged": "The agent's files, command and settings are the same in both versions",
-    "first": "The old version has no agent to compare with. Comparisons start with the next change",
+    "first": "There is no old version to compare with. Comparisons start with the next change",
 }
 
 
@@ -47,6 +48,12 @@ class CaseChange(BaseModel):
     @property
     def change(self) -> float:
         return _mean(self.candidate_scores) - _mean(self.baseline_scores)
+
+
+class FailedCase(BaseModel):
+    id: str
+    input: str
+    run: RunView
 
 
 class ToolChange(BaseModel):
@@ -93,9 +100,16 @@ class Report(BaseModel):
     small_drop: bool = False
     worse: list[CaseChange] = []
     better: list[str] = []
+    # Cases that neither version ever passed, so they can't show a drop.
+    hopeless: list[str] = []
+    # What the only version failed, when there is no old one to compare with.
+    failing: list[FailedCase] = []
     tools: list[ToolChange] = []
     broken_rules: list[RuleChange] = []
     grading_edited: bool = False
+    # Files that changed although the agent, going by `agent.paths`, did not.
+    unwatched: list[str] = []
+    unchecked_tools: list[str] = []
     # Runs beyond the whole rounds, for cases that needed a closer look.
     extra_runs: int = 0
     rechecked: list[str] = []
@@ -147,6 +161,7 @@ def build_report(
         small_drop=decision.small_drop if decision else False,
         worse=sorted((c for c in changes if c.change < 0), key=lambda c: (not c.broken, c.change)),
         better=[c.id for c in changes if c.change > 0],
+        hopeless=[c.id for c in changes if not any(c.baseline_scores + c.candidate_scores)],
         tools=_tool_changes(whole),
         broken_rules=[
             RuleChange(
@@ -158,13 +173,13 @@ def build_report(
             for item in outcome.broken_rules
         ],
         grading_edited=grading_edited,
+        unchecked_tools=_unchecked_tools(suite, whole),
         extra_runs=sum(extra.values()),
         rechecked=[case_id for case_id, count in extra.items() if count],
         fresh_runs=outcome.fresh_runs,
         resume_at=outcome.paused.resume_at if outcome.paused else None,
     )
-    # Before any formatting, which would change how a secret is spelled.
-    return Report.model_validate(redact_all(report.model_dump(), os.environ))
+    return _redacted(report)
 
 
 def skipped_report(
@@ -173,23 +188,71 @@ def skipped_report(
     baseline: Version,
     candidate: Version,
     *,
+    tried: Tried | None = None,
+    paused: Paused | None = None,
     grading_edited: bool = False,
+    unwatched: Sequence[str] = (),
 ) -> Report:
-    """A report for when there is nothing to run."""
-    empty: Collected = {}
-    return Report(
-        id=comparison_id(baseline, candidate, suite, empty),
+    """A report for when there is nothing to compare."""
+    tried = tried or Tried()
+    runs: Collected = {
+        case_id: {"baseline": [], "candidate": [item]} for case_id, item in tried.runs.items()
+    }
+    report = Report(
+        id=comparison_id(baseline, candidate, suite, runs),
         verdict=verdict,
-        reason=SKIPPED[verdict],
-        baseline=_totals(baseline, "baseline", empty),
-        candidate=_totals(candidate, "candidate", empty),
+        reason=paused.reason if paused else SKIPPED[verdict],
+        baseline=_totals(baseline, "baseline", runs),
+        candidate=_totals(candidate, "candidate", runs),
         candidate_commit=candidate.commit,
         cases=len(suite.cases),
         rounds=0,
         max_rounds=suite.config.limits.max_rounds,
         max_drop=suite.config.limits.max_drop,
+        resume_at=paused.resume_at if paused else None,
+        failing=failed_cases(suite, tried),
         grading_edited=grading_edited,
+        unwatched=list(unwatched),
+        fresh_runs=tried.fresh_runs,
     )
+    return _redacted(report)
+
+
+def failed_cases(suite: Suite, tried: Tried) -> list[FailedCase]:
+    failed = [
+        FailedCase(id=case.id, input=as_text(case.input), run=_view(tried.runs[case.id]))
+        for case in suite.cases
+        if case.id in tried.runs and tried.runs[case.id].score.value < 1
+    ]
+    return [FailedCase.model_validate(redact_all(c.model_dump(), os.environ)) for c in failed]
+
+
+def tools_never_called(suite: Suite, tried: Tried) -> list[str]:
+    """Tools that rules are about but no run called. Often a spelling mistake."""
+    called = {action.tool for item in tried.runs.values() for action in item.run.result.actions}
+    return sorted(_tools_in_rules(suite) - called)
+
+
+def _unchecked_tools(suite: Suite, runs: Collected) -> list[str]:
+    """Tools that rules are about, which the new version seems to have replaced.
+
+    A `never` rule about a renamed tool passes without checking anything.
+    """
+    old, new = (
+        {a.tool for sides in runs.values() for item in sides[side] for a in item.run.result.actions}
+        for side in SIDES
+    )
+    return sorted(_tools_in_rules(suite) & (old - new)) if new - old else []
+
+
+def _tools_in_rules(suite: Suite) -> set[str]:
+    rules = [*suite.config.rules, *(rule for case in suite.cases for rule in case.rules)]
+    return {tool for rule in rules for tool in rule.tools}
+
+
+def _redacted(report: Report) -> Report:
+    # Before any formatting, which would change how a secret is spelled.
+    return Report.model_validate(redact_all(report.model_dump(), os.environ))
 
 
 def _final(verdict: Verdict) -> ReportVerdict:

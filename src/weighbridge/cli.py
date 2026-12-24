@@ -13,14 +13,15 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .budget import Paused
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
-from .decide import Decision, Verdict
-from .evidence import Report, build_report, skipped_report
+from .decide import MIN_CASES_TO_PASS, Decision, Verdict
+from .evidence import Report, build_report, failed_cases, skipped_report, tools_never_called
 from .redact import redact
-from .report import for_terminal, points, render
-from .runner import Comparison
+from .report import for_terminal, points, render, render_try
+from .runner import Comparison, NothingWorks, Tried
 from .store import PersonDecision, Store
-from .versions import NoConfig, Version, data_folder, resolve
+from .versions import NoConfig, Version, data_folder, resolve, unwatched_changes
 
 EXIT_CODES = {"pass": 0, "unchanged": 0, "first": 0, "block": 1, "review": 3, "paused": 75}
 EXIT_PROBLEM = 2
@@ -29,8 +30,8 @@ STARTER_CONFIG = """\
 version: 1
 
 agent:
-  command: python agent.py    # reads JSON on stdin, prints JSON on its last line
-  paths: [agent.py]           # files that make up the agent
+  command: python3 agent.py   # reads JSON on stdin, prints JSON on its last line
+  # paths: [agent.py, prompts]  # the agent's files, if not everything in this folder
 
 cases: cases.yaml
 
@@ -83,6 +84,10 @@ def _parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check", help="check the config and cases without running anything")
     check.set_defaults(run=_check)
+
+    attempt = commands.add_parser("try", help="run the agent once on every case")
+    attempt.add_argument("version", nargs="?", default=".", help="git ref or folder")
+    attempt.set_defaults(run=_try)
 
     compare = commands.add_parser("compare", help="compare two versions of the agent")
     compare.add_argument("--baseline", default="main", help="old version: git ref or folder")
@@ -139,7 +144,40 @@ def _check(args: argparse.Namespace) -> int:
     limits = suite.config.limits
     most = len(suite.cases) * limits.max_rounds * 2
     print(f"{len(suite.cases)} cases, up to {limits.max_rounds} rounds: at most {most} agent runs")
+    if len(suite.cases) < MIN_CASES_TO_PASS:
+        print(f"A change can't pass by itself with fewer than {MIN_CASES_TO_PASS} cases.")
+    for name in suite.missing_dollars():
+        print(f"Something is expected to be called {name!r}. To compare numbers, write '${name}'.")
     return 0
+
+
+def _try(args: argparse.Namespace) -> int:
+    project = args.project.resolve()
+    _load_env_file(project)
+    version = resolve(args.version, project)
+    suite = load_suite(version.root)
+    data = data_folder(project)
+    store = Store(data / "weighbridge.db")
+    try:
+        tried = _run_once(suite, version, store, data)
+    except Paused as paused:
+        print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
+        return EXIT_CODES["paused"]
+    finally:
+        store.close()
+    failing, never_called = failed_cases(suite, tried), tools_never_called(suite, tried)
+    print(for_terminal(render_try(failing, len(suite.cases), never_called)))
+    return 0
+
+
+def _run_once(suite: Suite, version: Version, store: Store, data: Path) -> Tried:
+    comparison = Comparison(suite, version, version, store, data, on_progress=Progress())
+    try:
+        return comparison.try_once()
+    except NothingWorks as error:
+        raise ConfigError(
+            f"the agent failed on every case. The first problem was:\n{error.problem}"
+        ) from error
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -160,14 +198,23 @@ def _compare_versions(args: argparse.Namespace) -> int:
     store = Store(data / "weighbridge.db")
     try:
         if not baseline.has_agent:
-            report = skipped_report("first", suite, baseline, candidate)
+            report = _first_report(suite, baseline, candidate, store, data)
         elif baseline.fingerprint == candidate.fingerprint and not args.force:
+            unwatched = unwatched_changes(baseline, candidate)
             report = skipped_report(
-                "unchanged", suite, baseline, candidate, grading_edited=grading_edited
+                "unchanged",
+                suite,
+                baseline,
+                candidate,
+                grading_edited=grading_edited,
+                unwatched=unwatched,
             )
+            if not unwatched:
+                hint = "If you already committed the edit, add: --baseline HEAD~1"
+                print(hint, file=sys.stderr)
         else:
             print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
-            outcome = Comparison(
+            comparison = Comparison(
                 suite,
                 baseline,
                 candidate,
@@ -175,10 +222,20 @@ def _compare_versions(args: argparse.Namespace) -> int:
                 data,
                 on_round=_print_round,
                 on_progress=Progress(),
-            ).run()
-            report = build_report(
-                suite, baseline, candidate, outcome, grading_edited=grading_edited
             )
+            try:
+                report = build_report(
+                    suite,
+                    baseline,
+                    candidate,
+                    comparison.run(),
+                    grading_edited=grading_edited,
+                )
+            except NothingWorks:
+                if baseline.has_config:
+                    raise
+                # The agent was there, but not yet in a form the gate can run.
+                report = _first_report(suite, baseline, candidate, store, data)
         store.save_comparison(report.id, report.verdict, report.model_dump_json())
         decision = store.last_decision(report.id)
         text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
@@ -190,14 +247,26 @@ def _compare_versions(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _first_report(
+    suite: Suite, baseline: Version, candidate: Version, store: Store, data: Path
+) -> Report:
+    """There is nothing to compare with yet, but a broken agent or case still shows."""
+    print(f"No old version to compare with. Running {candidate.label} once", file=sys.stderr)
+    try:
+        tried = _run_once(suite, candidate, store, data)
+    except Paused as paused:
+        return skipped_report("paused", suite, baseline, candidate, paused=paused)
+    return skipped_report("first", suite, baseline, candidate, tried=tried)
+
+
 def _resolve_both(old: str, new: str, project: Path) -> tuple[Version, Version]:
-    """A version without a config borrows the other's `agent` section."""
+    """A version without a config borrows the other's."""
     try:
         candidate = resolve(new, project)
-        baseline = resolve(old, project, candidate.agent)
+        baseline = resolve(old, project, candidate)
     except NoConfig:
         baseline = resolve(old, project)
-        candidate = resolve(new, project, baseline.agent)
+        candidate = resolve(new, project, baseline)
     if not candidate.has_agent:
         raise ConfigError(f"{new} has no agent: the files listed in agent.paths are missing")
     return baseline, candidate

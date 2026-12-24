@@ -43,6 +43,9 @@ flowchart LR
 A round is one run of every case by both versions. The two versions take turns
 within a round, so a slow or flaky period at the provider hits both equally.
 
+If there is no old version yet, the new one runs once on every case. That shows
+which cases fail, and the next change starts with those runs already done.
+
 ## Talking to an agent
 
 The agent is a command. It gets one JSON object on stdin and prints one JSON
@@ -250,7 +253,7 @@ at fakes, which is also the only way to check the end result.
 | `store` | SQLite: runs, scores, comparisons, decisions |
 | `checks`, `matching`, `scorers` | Score one run |
 | `stats`, `decide` | The decision rule |
-| `evidence`, `report` | What a person sees |
+| `evidence`, `report`, `redact` | What a person sees, without secrets |
 | `github` | Comment, status, approval |
 | `cli` | The commands |
 

@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 
-from .evidence import CaseChange, Report, RunView
+from .evidence import CaseChange, FailedCase, Report, RunView
 from .matching import as_text
 from .store import PersonDecision
 
@@ -36,23 +36,36 @@ def render(
     lines += [f"{_plain(report.reason[:1].upper() + report.reason[1:]).rstrip('.')}.", ""]
     if report.verdict == "paused":
         lines += [_when_to_resume(report), ""]
-    if report.grading_edited:
-        lines += [
-            "> This change also edits the cases, rules, scorer or limits."
-            " The old version's copy was used to judge it.",
-            "",
-        ]
+    for note in _notes(report):
+        lines += [f"> {note}", ""]
     if report.change is not None:
         lines += _numbers(report)
     if report.broken_rules:
         lines += _broken_rules(report)
     lines += _worse(report)
+    if report.hopeless:
+        names = _names(report.hopeless)
+        lines += [f"Neither version ever passes {names}. Check that the case is right.", ""]
+    if report.verdict == "first":
+        lines += _tried(report.failing, report.cases)
     if report.tools:
         lines += _tools(report)
     if report.verdict == "review" and decision is None and how_to_decide:
         lines += [DECIDE_START, "### Decide", "", how_to_decide, "", DECIDE_END, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
     return "\n".join(lines) + "\n"
+
+
+def render_try(failing: list[FailedCase], total: int, never_called: list[str]) -> str:
+    """What one run per case showed."""
+    lines = _tried(failing, total)
+    if never_called:
+        lines += [
+            f"No run called {_names(never_called)}, which your rules mention. That's fine for"
+            " tools the agent should leave alone. Otherwise, check the spelling.",
+            "",
+        ]
+    return "\n".join(lines)
 
 
 def for_terminal(markdown: str) -> str:
@@ -77,6 +90,43 @@ def points(value: float) -> str:
         return "no change"
     unit = "point" if abs(number) == 1 else "points"
     return f"{abs(number)} {unit} {'better' if number > 0 else 'worse'}"
+
+
+def _notes(report: Report) -> list[str]:
+    notes = []
+    if report.grading_edited:
+        notes.append(
+            "This change also edits the cases, rules, scorer or limits."
+            " The old version's copy was used to judge it."
+        )
+    if report.unwatched:
+        notes.append(
+            f"This change edits {_names(report.unwatched)}, which `agent.paths` doesn't cover."
+            " If the agent uses any of that, add it there, so that the gate notices."
+        )
+    if report.unchecked_tools:
+        notes.append(
+            f"The new version never called {_names(report.unchecked_tools)}, which a rule is about,"
+            " but did call tools the old one didn't. If a tool was renamed, that rule no longer"
+            " checks anything."
+        )
+    return notes
+
+
+def _names(items: list[str]) -> str:
+    """A short list, for the middle of a sentence."""
+    shown = [_code(item) for item in items[:MAX_CASES_SHOWN]]
+    if len(items) > len(shown):
+        return f"{', '.join(shown)} and {len(items) - len(shown)} more"
+    return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
+
+
+def _tried(failing: list[FailedCase], total: int) -> list[str]:
+    """One run per case, listing the ones that failed."""
+    lines = [f"**{total - len(failing)} of {_count(total, 'case')} passed**, in one run each.", ""]
+    for case in failing:
+        lines += _details(f"<code>{case.id}</code>", case.input, {"What it did": case.run})
+    return lines
 
 
 def _numbers(report: Report) -> list[str]:
@@ -148,25 +198,18 @@ def _worse(report: Report) -> list[str]:
 def _case(case: CaseChange) -> list[str]:
     old, new = case.baseline_scores, case.candidate_scores
     note = " (too big a drop to be luck)" if case.broken else ""
-    return [
-        "<details>",
-        f"<summary><code>{case.id}</code>: {_tally(old)} → {_tally(new)}{note}</summary>",
-        "",
-        "Input:",
-        "",
-        code_block(case.input),
-        "",
-        "Old version:",
-        "",
-        code_block(_describe(case.baseline)),
-        "",
-        "New version:",
-        "",
-        code_block(_describe(case.candidate)),
-        "",
-        "</details>",
-        "",
-    ]
+    return _details(
+        f"<code>{case.id}</code>: {_tally(old)} → {_tally(new)}{note}",
+        case.input,
+        {"Old version": case.baseline, "New version": case.candidate},
+    )
+
+
+def _details(title: str, case_input: str, runs: dict[str, RunView]) -> list[str]:
+    lines = ["<details>", f"<summary>{title}</summary>", "", "Input:", "", code_block(case_input)]
+    for name, run in runs.items():
+        lines += ["", f"{name}:", "", code_block(_describe(run))]
+    return [*lines, "", "</details>", ""]
 
 
 def _describe(run: RunView) -> str:
@@ -174,8 +217,11 @@ def _describe(run: RunView) -> str:
         f"{a.tool}({', '.join(f'{k}={as_text(v)}' for k, v in a.args.items())})"
         for a in run.actions
     ]
-    lines = [f"score {run.score:g}" + (f" ({run.status})" if run.status != "ok" else "")]
-    if run.failed:
+    lines = [f"score {run.score:g}"]
+    if run.status != "ok":
+        # Whatever it failed after this, the crash is why.
+        lines.append(f"{run.status}: {run.reason}")
+    elif run.failed:
         lines += [f"failed: {c.name}" + (f" ({c.detail})" if c.detail else "") for c in run.failed]
     elif run.reason:
         lines.append(f"reason: {run.reason}")
@@ -207,7 +253,8 @@ def _runs(report: Report) -> str:
     total = report.baseline.runs + report.candidate.runs + report.extra_runs
     if not total:
         return "no runs used" if not report.fresh_runs else f"{report.fresh_runs} runs so far"
-    text = f"{_count(report.cases, 'case')}, {_count(report.rounds, 'round')}, {total} runs"
+    rounds = f"{_count(report.rounds, 'round')}, " if report.rounds else ""
+    text = f"{_count(report.cases, 'case')}, {rounds}{total} runs"
     if report.rechecked:
         text += f" ({report.extra_runs} extra for {_count(len(report.rechecked), 'case')})"
     saved = total - report.fresh_runs

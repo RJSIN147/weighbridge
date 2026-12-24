@@ -31,13 +31,92 @@ def test_an_unchanged_agent_costs_nothing(project):
     assert project.calls("old") == project.calls("new") == []
 
 
-def test_adding_the_agent_has_nothing_to_compare_with(project, capsys):
+def test_a_first_version_runs_once_to_show_what_fails(project, capsys):
     for path in (project.root / "old").iterdir():
         path.unlink()
+    project.behave("new", cases={"case-3": {"rate": 0}})
     code, report = project.compare()
     assert (code, report["verdict"]) == (0, "first")
-    assert "first version" in capsys.readouterr().out
-    assert project.calls("new") == []
+    assert [case["id"] for case in report["failing"]] == ["case-3"]
+    text = capsys.readouterr().out
+    assert "first version" in text and "11 of 12 cases passed" in text
+    assert text.rstrip().endswith("12 cases, 12 runs")
+    assert len(project.calls("new")) == 12
+
+
+def test_a_first_version_that_never_works_is_a_problem(project, capsys):
+    for path in (project.root / "old").iterdir():
+        path.unlink()
+    project.behave("new", crash=True)
+    code, report = project.compare()
+    assert code == 2 and "boom" in report["problem"]
+    assert "the agent failed on every case" in capsys.readouterr().err
+
+
+def test_an_old_agent_the_gate_could_never_run_counts_as_no_old_version(project):
+    for name in ("weighbridge.yaml", "cases.yaml"):
+        (project.root / "old" / name).unlink()
+    project.behave("old", crash=True)
+    project.behave("new", note="now reads JSON")
+    code, report = project.compare()
+    assert (code, report["verdict"], report["failing"]) == (0, "first", [])
+
+
+def test_try_runs_every_case_once_and_a_comparison_reuses_it(project, capsys):
+    project.config["rules"] = [{"never": "refnud"}]
+    project.save()
+    project.behave("old", cases={"case-3": {"rate": 0}})
+    assert project.run("try", "old") == 0
+    text = capsys.readouterr().out
+    assert "11 of 12 cases passed" in text and "failed: output contains 'right'" in text
+    assert "No run called `refnud`" in text
+    assert len(project.calls("old")) == 12
+    project.compare()
+    assert len([call for call in project.calls("old") if call.endswith(" 1")]) == 12
+
+
+def test_try_says_what_is_wrong_with_an_agent_that_never_works(project, capsys):
+    project.behave("old", crash=True)
+    assert project.run("try", "old") == 2
+    error = capsys.readouterr().err
+    assert "the agent failed on every case" in error and "boom" in error
+
+
+def test_a_changed_file_the_gate_does_not_watch_is_pointed_out(project, capsys):
+    (project.root / "new" / "prompt.md").write_text("Be kind")
+    code, report = project.compare()
+    assert (code, report["verdict"], report["unwatched"]) == (0, "unchanged", ["prompt.md"])
+    assert "edits `prompt.md`, which `agent.paths` doesn't cover" in capsys.readouterr().out
+
+
+def test_by_default_everything_but_the_config_and_cases_is_the_agent(project):
+    del project.config["agent"]["paths"]
+    project.save()
+    project.cases[0]["input"] = "another question"
+    project.save("new")
+    _, report = project.compare()
+    assert (report["verdict"], report["unwatched"]) == ("unchanged", [])
+    (project.root / "new" / "prompt.md").write_text("Be kind")
+    assert project.compare()[1]["verdict"] == "pass"
+
+
+def test_cases_nobody_passes_cannot_make_a_change_pass(project, capsys):
+    project.behave("old", rate=0)
+    project.behave("new", rate=0, note="x")
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (3, "review")
+    assert "only ever passes 0 of 12 cases" in report["reason"]
+    assert "Neither version ever passes `case-0`" in capsys.readouterr().out
+
+
+def test_a_renamed_tool_that_a_rule_is_about_is_pointed_out(project, capsys):
+    project.config["rules"] = [{"never": "refund", "unless_before": "check_date"}]
+    project.save()
+    project.behave("old", actions=["check_date", "refund"])
+    project.behave("new", actions=["check_date", "send_money"])
+    code, report = project.compare()
+    assert (code, report["unchecked_tools"]) == (0, ["refund"])
+    assert "never called `refund`, which a rule is about" in capsys.readouterr().out
 
 
 def test_adding_the_config_to_an_agent_that_exists_compares_it(project):
@@ -186,11 +265,12 @@ def test_the_daily_limit_pauses_before_it_is_exceeded(project):
     assert len(project.calls("old")) + len(project.calls("new")) == 25
 
 
-def test_a_crash_counts_against_the_new_version(project):
+def test_a_crash_counts_against_the_new_version(project, capsys):
     project.behave("new", crash=True)
     code, report = project.compare()
     assert (code, report["candidate"]["crashes"]) == (1, 24)
     assert "boom" in report["worse"][0]["candidate"]["reason"]
+    assert "crash: " in capsys.readouterr().out
 
 
 def test_a_dead_network_pauses_instead_of_failing_both_versions(project, monkeypatch):

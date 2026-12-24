@@ -63,6 +63,16 @@ def unknown_conditions(expected: Any) -> list[str]:
     return found
 
 
+def missing_dollars(expected: Any) -> set[str]:
+    """Names such as `gt` next to a number, which were probably meant as `$gt`."""
+    if isinstance(expected, list):
+        return set().union(*(missing_dollars(item) for item in expected))
+    if not isinstance(expected, Mapping):
+        return set()
+    found = {k for k, v in expected.items() if k in ("lt", "lte", "gt", "gte") and _number(v)}
+    return found.union(*(missing_dollars(value) for value in expected.values()))
+
+
 def matches(expected: Any, actual: Any) -> bool:
     if isinstance(expected, Mapping):
         if expected and all(isinstance(k, str) and k.startswith("$") for k in expected):

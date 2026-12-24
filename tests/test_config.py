@@ -1,5 +1,6 @@
 import pytest
 
+from weighbridge.cli import main
 from weighbridge.config import ConfigError, load_suite
 from weighbridge.protocol import ProtocolError, parse_result
 
@@ -34,6 +35,40 @@ def test_loads_a_small_project(tmp_path):
 def test_mistakes_are_explained(tmp_path, config, cases, message):
     with pytest.raises(ConfigError, match=message):
         load_suite(write(tmp_path, config, cases))
+
+
+def test_an_unquoted_number_is_text_to_look_for(tmp_path):
+    suite = load_suite(
+        write(tmp_path, cases="- {id: a, input: 1, expect: {output: {contains: 30}}}")
+    )
+    assert suite.cases[0].expect.output.contains == ["30"]
+
+
+def test_a_condition_without_its_dollar_is_noticed(tmp_path):
+    rules = "[{never: refund, with: {amount: {gt: 200}}}, {never: x, with: {gt: soon}}]"
+    state = "{total: {$lte: 5}, lines: [{lt: 3}]}"
+    cases = f"- {{id: a, input: 1, rules: {rules}, expect: {{state: {state}}}}}"
+    assert load_suite(write(tmp_path, cases=cases)).missing_dollars() == ["gt", "lt"]
+
+
+def test_check_warns_about_what_would_quietly_not_work(tmp_path, capsys):
+    write(tmp_path, cases="- {id: a, input: 1, rules: [{never: pay, with: {usd: {gt: 9}}}]}")
+    assert main(["--project", str(tmp_path), "check"]) == 0
+    text = capsys.readouterr().out
+    assert "at most 16 agent runs" in text
+    assert "can't pass by itself with fewer than 8 cases" in text
+    assert "write '$gt'" in text
+
+
+def test_the_starter_files_are_valid(tmp_path):
+    assert main(["--project", str(tmp_path), "init"]) == 0
+    assert load_suite(tmp_path).config.agent.paths == ["."]
+
+
+def test_a_missing_old_version_comes_with_a_suggestion(tmp_path, capsys):
+    write(tmp_path)
+    assert main(["--project", str(tmp_path), "compare"]) == 2
+    assert "--baseline HEAD~1" in capsys.readouterr().err
 
 
 def test_hashes_change_only_for_what_matters(tmp_path):
