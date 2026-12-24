@@ -192,6 +192,35 @@ def test_a_crash_counts_against_the_new_version(project):
     assert "boom" in report["worse"][0]["candidate"]["reason"]
 
 
+def test_a_dead_network_pauses_instead_of_failing_both_versions(project, monkeypatch):
+    project.config["runner"]["concurrency"] = 2
+    project.save()
+    project.behave("new", note="x")
+    monkeypatch.setenv("NETWORK_DIES_AFTER", "13")  # early in round 2
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (75, "paused")
+    assert "isn't about the change" in report["reason"]
+    assert "HTTP 403" in report["reason"]
+    wasted = len(project.calls("old")) + len(project.calls("new")) - 2 * 13
+    assert wasted < 10  # it stops soon, not after all 22 runs that were left
+
+    monkeypatch.delenv("NETWORK_DIES_AFTER")
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "pass")
+    assert report["baseline"]["crashes"] == report["candidate"]["crashes"] == 0
+    assert len(project.calls("old")) + len(project.calls("new")) == 48 + wasted
+
+
+def test_a_change_that_crashes_everywhere_still_counts_when_the_old_runs_are_saved(project):
+    project.behave("new", note="x")
+    project.compare()
+    project.behave("new", crash=True)
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (1, "block")
+    # A few extra runs of the old version showed that it still works.
+    assert 24 < len(project.calls("old")) <= 30
+
+
 def test_a_hang_is_cut_off(project):
     project.config["agent"]["timeout_seconds"] = 1.5
     project.cases = project.cases[:2]

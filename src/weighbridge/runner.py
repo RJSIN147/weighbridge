@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from .budget import Pacer, Paused
 from .checks import read_expected_files, run_checks
@@ -34,6 +34,19 @@ from .versions import Version, run_setup
 
 Side = Literal["baseline", "candidate"]
 SIDES: tuple[Side, Side] = ("baseline", "candidate")
+
+# After this many failed runs in a row, check that the old version still works.
+CHECK_AFTER_CRASHES = 3
+
+
+class RunResult(NamedTuple):
+    """A run that ended, before it is saved."""
+
+    status: RunStatus
+    result: AgentResult
+    problem: str
+    files: dict[str, str | None]
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -87,6 +100,8 @@ class Comparison:
         self._limits = suite.config.limits.to_limits()
         self._not_before = time.time() - settings.reuse_days * 86400
         self._fresh = 0
+        self._crashes = 0
+        self._check_after = CHECK_AFTER_CRASHES
 
     def run(self) -> Outcome:
         for version in self._versions.values():
@@ -152,6 +167,7 @@ class Comparison:
             return
         pool = ThreadPoolExecutor(self._suite.config.runner.concurrency)
         problem: BaseException | None = None
+        outside: Paused | None = None
         try:
             futures = [pool.submit(self._run_until_saved, *job, number) for job in jobs]
             for done, future in enumerate(as_completed(futures), 1):
@@ -161,7 +177,9 @@ class Comparison:
                 if error is None:
                     self._fresh += 1
                     self._on_progress(f"round {number}: {done} of {len(jobs)} runs")
-                elif problem is None:
+                    if problem is None:
+                        error = outside = self._outside_problem(future.result())
+                if error is not None and problem is None:
                     # Let runs that already started finish and be saved.
                     problem = error
                     self._pacer.stop()
@@ -173,36 +191,66 @@ class Comparison:
             raise
         finally:
             pool.shutdown(cancel_futures=True)
+        if outside is not None:
+            self._store.forget_failed_runs(self._key(*job, number) for job in jobs)
         if problem is not None:
             raise problem
 
-    def _run_until_saved(self, side: Side, case: Case, number: int) -> None:
+    def _outside_problem(self, status: RunStatus) -> Paused | None:
+        """Several failed runs in a row can mean a dead network or key instead of a bad change.
+
+        The old version tells them apart. If it now fails on a case it has already
+        handled, the change isn't to blame.
+        """
+        if status == "ok":
+            self._crashes, self._check_after = 0, CHECK_AFTER_CRASHES
+            return None
+        self._crashes += 1
+        if self._crashes < self._check_after:
+            return None
+        self._crashes, self._check_after = 0, self._check_after * 2
+        for case in self._suite.cases:
+            for number in range(1, self._limits.max_rounds + 1):
+                run = self._store.find_run(self._key("baseline", case, number), self._not_before)
+                if run is not None and run.status == "ok":
+                    status, _, problem, _, _ = self._run_with_patience("baseline", case, number)
+                    if status == "ok":
+                        return None
+                    return Paused(
+                        "the old version has stopped working too, so this isn't about the change."
+                        f" Its problem was: {problem}"
+                    )
+        return None  # It has never worked, which `_check_baseline_works` reports.
+
+    def _run_until_saved(self, side: Side, case: Case, number: int) -> RunStatus:
+        status, result, problem, files, seconds = self._run_with_patience(side, case, number)
+        self._store.save_run(
+            self._key(side, case, number),
+            status,
+            result,
+            files=files,
+            problem=problem,
+            seconds=seconds,
+        )
+        return status
+
+    def _run_with_patience(self, side: Side, case: Case, number: int) -> RunResult:
         """Run once, retrying only when the provider was at fault."""
         patience = _Patience(self._pacer, self._suite.config.runner)
         while True:
             reservation = self._pacer.start()
             usage = Usage()
             try:
-                status, result, problem, files, seconds = self._run_agent(side, case, number)
-                usage = result.usage
+                done = self._run_agent(side, case, number)
+                usage = done.result.usage
             finally:
                 self._pacer.finish(reservation, usage)
-            error = result.error
+            error = done.result.error
             if error is None or not error.retryable:
-                self._store.save_run(
-                    self._key(side, case, number),
-                    status,
-                    result,
-                    files=files,
-                    problem=problem,
-                    seconds=seconds,
-                )
-                return
+                return done
             patience.wait(f"the provider refused: {error.message}", error.retry_after)
 
-    def _run_agent(
-        self, side: Side, case: Case, number: int
-    ) -> tuple[RunStatus, AgentResult, str, dict[str, str | None], float]:
+    def _run_agent(self, side: Side, case: Case, number: int) -> RunResult:
         version = self._versions[side]
         with tempfile.TemporaryDirectory(prefix="weighbridge-") as folder:
             workdir = Path(folder)
@@ -220,19 +268,19 @@ class Comparison:
             files = read_expected_files(case.expect, workdir)
         if done.timed_out:
             limit = f"no answer within {version.agent.timeout_seconds:g}s"
-            return "timeout", AgentResult(), limit, files, done.seconds
+            return RunResult("timeout", AgentResult(), limit, files, done.seconds)
         try:
             result = parse_result(done.stdout)
         except ProtocolError as error:
             log = done.stderr.strip()[-2000:]
             problem = f"{error}\n{log}".strip() if done.code == 0 else log or f"exit {done.code}"
-            return "crash", AgentResult(), problem, files, done.seconds
+            return RunResult("crash", AgentResult(), problem, files, done.seconds)
         if result.error is not None:
-            return "crash", result, result.error.message, files, done.seconds
+            return RunResult("crash", result, result.error.message, files, done.seconds)
         if done.code:
             result.error = AgentError(message=f"exit code {done.code}")
-            return "crash", result, f"exit code {done.code}", files, done.seconds
-        return "ok", result, "", files, done.seconds
+            return RunResult("crash", result, f"exit code {done.code}", files, done.seconds)
+        return RunResult("ok", result, "", files, done.seconds)
 
     def _check_baseline_works(self) -> None:
         """If the old version always crashes, the setup is broken, not the change."""

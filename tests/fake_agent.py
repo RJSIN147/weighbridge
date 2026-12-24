@@ -17,6 +17,9 @@ calls = here / "calls.log"
 with calls.open("a") as log:
     log.write(f"{case} {number}\n")
 
+if len(calls.read_text().splitlines()) > int(os.environ.get("NETWORK_DIES_AFTER", 10**9)):
+    print(json.dumps({"error": {"message": "HTTP 403: check your network settings"}}))
+    sys.exit()
 if plan.get("sleep"):
     time.sleep(plan["sleep"])
 if plan.get("crash"):

@@ -182,6 +182,14 @@ class Store:
                 [(key.version, key.case_hash, key.slot) for key in keys],
             )
 
+    def forget_failed_runs(self, keys: Iterable[RunKey]) -> None:
+        with self._write() as db:
+            db.executemany(
+                "DELETE FROM runs WHERE version = ? AND case_hash = ? AND slot = ?"
+                " AND status != 'ok'",
+                [(key.version, key.case_hash, key.slot) for key in keys],
+            )
+
     # Scores
 
     def find_score(self, run_id: int, scoring: str) -> Score | None:
