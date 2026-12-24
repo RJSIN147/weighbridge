@@ -5,14 +5,17 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import signal
 import tempfile
+import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, TypeVar
 
 from .budget import Pacer, Paused
 from .checks import read_expected_files, run_checks
@@ -34,6 +37,8 @@ from .versions import Version, run_setup
 
 Side = Literal["baseline", "candidate"]
 SIDES: tuple[Side, Side] = ("baseline", "candidate")
+
+T = TypeVar("T")
 
 # After this many failed runs in a row, check that the old version still works.
 CHECK_AFTER_CRASHES = 3
@@ -100,6 +105,7 @@ class Comparison:
         self._limits = suite.config.limits.to_limits()
         self._not_before = time.time() - settings.reuse_days * 86400
         self._fresh = 0
+        self._interrupted = False
         self._crashes = 0
         self._check_after = CHECK_AFTER_CRASHES
 
@@ -113,13 +119,14 @@ class Comparison:
         decision: Decision | None = None
         paused: Paused | None = None
         try:
-            while decision is None or decision.verdict == Verdict.CONTINUE:
-                self._round(rounds + 1, self._suite.cases, collected)
-                rounds += 1
-                decision = decide(_scores(collected), self._limits, _broken_rules(collected))
-                self._on_round(rounds, decision)
-            if decision.verdict != Verdict.BLOCK:
-                self._look_closer(rounds, collected)
+            with self._gentle_interrupts():
+                while decision is None or decision.verdict == Verdict.CONTINUE:
+                    self._round(rounds + 1, self._suite.cases, collected)
+                    rounds += 1
+                    decision = decide(_scores(collected), self._limits, _broken_rules(collected))
+                    self._on_round(rounds, decision)
+                if decision.verdict != Verdict.BLOCK:
+                    self._look_closer(rounds, collected)
             decision = settle(decision, _scores(collected), self._limits, _broken_rules(collected))
         except Paused as error:
             paused = error
@@ -142,6 +149,38 @@ class Comparison:
         for case_id, sides in self._score_round(number, cases).items():
             for side, scored in sides.items():
                 collected[case_id][side].append(scored)
+
+    @contextmanager
+    def _gentle_interrupts(self) -> Iterator[None]:
+        """Let Ctrl-C and SIGTERM stop a round only where that is safe.
+
+        Python raises KeyboardInterrupt wherever the main thread happens to be. Inside
+        the thread pool's own code that breaks its locks, so here a signal sets a flag
+        that `_as_done` looks at. A second signal stops at once.
+        """
+
+        def notice(signum: int, frame: object) -> None:
+            if self._interrupted:
+                raise KeyboardInterrupt
+            self._interrupted = True
+
+        if threading.current_thread() is not threading.main_thread():
+            yield
+            return
+        before = {name: signal.signal(name, notice) for name in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            yield
+        finally:
+            for name, handler in before.items():
+                signal.signal(name, handler)
+
+    def _as_done(self, futures: Iterable[Future[T]]) -> Iterator[Future[T]]:
+        waiting = set(futures)
+        while waiting:
+            done, waiting = wait(waiting, timeout=0.2, return_when=FIRST_COMPLETED)
+            if self._interrupted:
+                raise KeyboardInterrupt
+            yield from done
 
     # Running
 
@@ -170,7 +209,7 @@ class Comparison:
         outside: Paused | None = None
         try:
             futures = [pool.submit(self._run_until_saved, *job, number) for job in jobs]
-            for done, future in enumerate(as_completed(futures), 1):
+            for done, future in enumerate(self._as_done(futures), 1):
                 if future.cancelled():
                     continue
                 error = future.exception()
@@ -298,21 +337,25 @@ class Comparison:
     # Scoring
 
     def _score_round(self, number: int, cases: Sequence[Case]) -> dict[str, dict[Side, ScoredRun]]:
-        jobs = [(case, side) for case in cases for side in SIDES]
-        with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
-            scored = []
-            try:
-                for item in pool.map(lambda job: self._score(job[0], job[1], number), jobs):
-                    scored.append(item)
-                    if self._scorer is not None:
-                        done = f"{len(scored)} of {len(jobs)}"
-                        self._on_progress(f"round {number}: {done} runs scored")
-            except BaseException:
-                self._judge_pacer.stop()
-                raise
         result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in cases}
-        for (case, side), item in zip(jobs, scored, strict=True):
-            result[case.id][side] = item
+        with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
+            jobs = {
+                pool.submit(self._score, case, side, number): (case, side)
+                for case in cases
+                for side in SIDES
+            }
+            try:
+                for done, future in enumerate(self._as_done(jobs), 1):
+                    case, side = jobs[future]
+                    result[case.id][side] = future.result()
+                    if self._scorer is not None:
+                        self._on_progress(f"round {number}: {done} of {len(jobs)} runs scored")
+            except BaseException as error:
+                self._judge_pacer.stop()
+                if isinstance(error, KeyboardInterrupt):
+                    self._processes.kill_all()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
         return result
 
     def _score(self, case: Case, side: Side, number: int) -> ScoredRun:

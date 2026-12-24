@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def test_the_same_quality_passes(project):
@@ -374,3 +375,21 @@ def test_interrupting_saves_and_exits_cleanly(project):
     stdout, _ = process.communicate(timeout=15)
     assert process.returncode == 75
     assert "Paused" in stdout
+
+
+def test_a_signal_never_interrupts_the_thread_pool_itself(project, monkeypatch):
+    """An exception raised inside the pool's own code can break its locks."""
+    submitted = []
+
+    class Pool(ThreadPoolExecutor):
+        def submit(self, *args):
+            if not submitted:
+                os.kill(os.getpid(), signal.SIGTERM)
+            submitted.append(super().submit(*args))
+            return submitted[-1]
+
+    monkeypatch.setattr("weighbridge.runner.ThreadPoolExecutor", Pool)
+    project.behave("new", note="x")
+    code, report = project.compare()
+    assert (code, report["reason"]) == (75, "stopped by you")
+    assert len(submitted) == 24
