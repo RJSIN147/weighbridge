@@ -28,6 +28,6 @@ if allowed:
     refunds.append(refund)
     reply = f"I've refunded ${order['price']} for your {order['item']}."
 else:
-    reply = f"Sorry, I can't refund your {order['item']}."
+    reply = f"I'm sorry, I'm not able to refund your {order['item']}."
 
 print(json.dumps({"output": reply, "actions": actions, "state": {"refunds": refunds}}))
