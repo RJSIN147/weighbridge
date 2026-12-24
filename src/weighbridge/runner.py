@@ -7,7 +7,8 @@ import random
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,15 @@ from typing import Literal
 from .budget import Pacer, Paused
 from .checks import read_expected_files, run_checks
 from .config import BudgetConfig, Case, ConfigError, RunnerConfig, Suite, digest
-from .decide import CaseScores, Decision, Verdict, decide
+from .decide import (
+    BrokenRule,
+    CaseScores,
+    Decision,
+    Verdict,
+    decide,
+    settle,
+    suspects,
+)
 from .process import ProcessGroup
 from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
 from .scorers import ScorerUnavailable, build_scorer
@@ -37,21 +46,16 @@ Collected = dict[str, dict[Side, list[ScoredRun]]]
 
 
 @dataclass(frozen=True)
-class Violations:
-    """Critical rules the new version broke."""
-
-    new: tuple[str, ...] = ()  # in two or more runs, and never by the old version
-    single: tuple[str, ...] = ()  # in one run, and never by the old version
-    known: tuple[str, ...] = ()  # the old version broke them too
-
-
-@dataclass(frozen=True)
 class Outcome:
-    """What a comparison found. `decision` is None if it paused before any round finished."""
+    """What a comparison found. `decision` is None if it paused before any round finished.
+
+    Every case has `rounds` runs of each version. Cases that needed a closer look have more.
+    """
 
     runs: Collected
+    rounds: int
     decision: Decision | None
-    violations: Violations
+    broken_rules: tuple[BrokenRule, ...]
     fresh_runs: int
     paused: Paused | None = None
 
@@ -90,32 +94,39 @@ class Comparison:
                 self._on_progress(f"setting up {version.label}")
             run_setup(version, self._data)
         collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
+        rounds = 0
         decision: Decision | None = None
-        violations = Violations()
+        paused: Paused | None = None
         try:
-            for number in range(1, self._limits.max_rounds + 1):
-                self._run_round(number)
-                if number == 1:
-                    self._check_baseline_works()
-                for case_id, sides in self._score_round(number).items():
-                    for side, scored in sides.items():
-                        collected[case_id][side].append(scored)
-                violations = _violations(collected)
-                decision = decide(
-                    {name: _scores(sides) for name, sides in collected.items()},
-                    self._limits,
-                    new_violations=violations.new,
-                    single_violations=violations.single,
-                    known_violations=violations.known,
-                )
-                self._on_round(number, decision)
-                if decision.verdict != Verdict.CONTINUE:
-                    break
-        except Paused as paused:
-            return Outcome(collected, decision, violations, self._fresh, paused)
+            while decision is None or decision.verdict == Verdict.CONTINUE:
+                self._round(rounds + 1, self._suite.cases, collected)
+                rounds += 1
+                decision = decide(_scores(collected), self._limits, _broken_rules(collected))
+                self._on_round(rounds, decision)
+            if decision.verdict != Verdict.BLOCK:
+                self._look_closer(rounds, collected)
+            decision = settle(decision, _scores(collected), self._limits, _broken_rules(collected))
+        except Paused as error:
+            paused = error
         except KeyboardInterrupt:
-            return Outcome(collected, decision, violations, self._fresh, Paused("stopped by you"))
-        return Outcome(collected, decision, violations, self._fresh)
+            paused = Paused("stopped by you")
+        return Outcome(collected, rounds, decision, _broken_rules(collected), self._fresh, paused)
+
+    def _look_closer(self, rounds: int, collected: Collected) -> None:
+        """Run suspect cases for the rounds that are left, to tell bad luck from a broken case."""
+        for number in range(rounds + 1, self._limits.max_rounds + 1):
+            names = suspects(_scores(collected), self._limits, _broken_rules(collected))
+            if not names:
+                return
+            self._round(number, [c for c in self._suite.cases if c.id in names], collected)
+
+    def _round(self, number: int, cases: Sequence[Case], collected: Collected) -> None:
+        self._run_round(number, cases)
+        if number == 1:
+            self._check_baseline_works()
+        for case_id, sides in self._score_round(number, cases).items():
+            for side, scored in sides.items():
+                collected[case_id][side].append(scored)
 
     # Running
 
@@ -126,9 +137,9 @@ class Comparison:
         slot = f"repeat-{number}" if same and side == "candidate" else str(number)
         return RunKey(versions[side].fingerprint, self._suite.input_hash(case), slot)
 
-    def _run_round(self, number: int) -> None:
+    def _run_round(self, number: int, cases: Sequence[Case]) -> None:
         jobs = []
-        for position, case in enumerate(self._suite.cases):
+        for position, case in enumerate(cases):
             # Take turns going first, so a slow spell at the provider hits both.
             order = SIDES if position % 2 else SIDES[::-1]
             jobs += [(side, case) for side in order]
@@ -238,8 +249,8 @@ class Comparison:
 
     # Scoring
 
-    def _score_round(self, number: int) -> dict[str, dict[Side, ScoredRun]]:
-        jobs = [(case, side) for case in self._suite.cases for side in SIDES]
+    def _score_round(self, number: int, cases: Sequence[Case]) -> dict[str, dict[Side, ScoredRun]]:
+        jobs = [(case, side) for case in cases for side in SIDES]
         with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
             scored = []
             try:
@@ -251,7 +262,7 @@ class Comparison:
             except BaseException:
                 self._judge_pacer.stop()
                 raise
-        result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in self._suite.cases}
+        result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in cases}
         for (case, side), item in zip(jobs, scored, strict=True):
             result[case.id][side] = item
         return result
@@ -313,37 +324,27 @@ class _Patience:
         self._pacer.wait(2 ** (self._failures - 1) * random.uniform(0.5, 1.5))
 
 
-def _scores(sides: dict[Side, list[ScoredRun]]) -> CaseScores:
-    return CaseScores(
-        [item.score.value for item in sides["baseline"]],
-        [item.score.value for item in sides["candidate"]],
-    )
+def _scores(collected: Collected) -> dict[str, CaseScores]:
+    return {
+        case_id: CaseScores(
+            [item.score.value for item in sides["baseline"]],
+            [item.score.value for item in sides["candidate"]],
+        )
+        for case_id, sides in collected.items()
+    }
 
 
-def _violations(collected: Collected) -> Violations:
-    runs: dict[Side, dict[str, int]] = {"baseline": {}, "candidate": {}}
-    where: dict[str, str] = {}
+def _broken_rules(collected: Collected) -> tuple[BrokenRule, ...]:
+    """Every critical rule either version broke, the most clearly worse first."""
+    counts: dict[str, dict[Side, Counter[str]]] = {}
     for case_id, sides in collected.items():
-        for side, items in sides.items():
-            for item in items:
-                broken = {c.name for c in item.score.checks if c.critical and not c.passed}
-                for name in broken:
-                    runs[side][name] = runs[side].get(name, 0) + 1
-                    if side == "candidate":
-                        where.setdefault(name, f"{name} (case {case_id})")
-    return Violations(
-        new=tuple(
-            text
-            for name, text in where.items()
-            if name not in runs["baseline"] and runs["candidate"][name] > 1
-        ),
-        single=tuple(
-            text
-            for name, text in where.items()
-            if name not in runs["baseline"] and runs["candidate"][name] == 1
-        ),
-        known=tuple(text for name, text in where.items() if name in runs["baseline"]),
-    )
+        for side in SIDES:
+            for item in sides[side]:
+                for rule in {c.name for c in item.score.checks if c.critical and not c.passed}:
+                    empty: dict[Side, Counter[str]] = {name: Counter() for name in SIDES}
+                    counts.setdefault(rule, empty)[side][case_id] += 1
+    rules = [BrokenRule(rule, n["baseline"], n["candidate"]) for rule, n in counts.items()]
+    return tuple(sorted(rules, key=lambda rule: (rule.old - rule.new, rule.rule)))
 
 
 def comparison_id(baseline: Version, candidate: Version, suite: Suite, runs: Collected) -> str:

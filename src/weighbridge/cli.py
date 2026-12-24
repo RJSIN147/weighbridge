@@ -38,7 +38,7 @@ rules: []                     # rules that apply to every case
 
 limits:
   max_drop: 0.10              # the biggest drop in score you can accept
-  max_rounds: 5
+  max_rounds: 8               # it stops as soon as the answer is clear
 """
 
 STARTER_CASES = """\
@@ -233,11 +233,12 @@ def _how_to_decide(report: Report) -> str:
 
 def _print_round(number: int, decision: Decision) -> None:
     clear = "\r\033[K" if sys.stderr.isatty() else ""
-    state = "not clear yet" if decision.verdict == Verdict.CONTINUE else decision.verdict.value
-    print(
-        f"{clear}Round {number}: {points(decision.low)} to {points(decision.high)}, {state}",
-        file=sys.stderr,
-    )
+    text = f"{points(decision.low)} to {points(decision.high)}"
+    if (decision.low, decision.high) == (-1, 1):
+        text = "too early to tell"
+    elif decision.verdict == Verdict.CONTINUE:
+        text += ", not clear yet"
+    print(f"{clear}Round {number}: {text}", file=sys.stderr)
 
 
 class Progress:

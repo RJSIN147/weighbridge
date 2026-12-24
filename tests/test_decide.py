@@ -1,8 +1,17 @@
-import random
+import math
 
 import pytest
+from simulate import breaks, erratic, outcomes, steady, unchanged, worse_by
 
-from weighbridge.decide import CaseScores, Limits, Verdict, decide
+from weighbridge.decide import (
+    BrokenRule,
+    CaseScores,
+    Limits,
+    Verdict,
+    decide,
+    settle,
+    suspects,
+)
 
 
 def suite(*groups):
@@ -14,101 +23,174 @@ def suite(*groups):
     return cases
 
 
+def final(cases, rules=(), limits=Limits()):  # noqa: B008
+    return settle(decide(cases, limits, rules), cases, limits, rules)
+
+
 def test_never_decides_before_the_minimum_rounds():
     assert decide(suite((20, [1], [0])), Limits()).verdict == Verdict.CONTINUE
 
 
 def test_identical_results_pass():
-    decision = decide(suite((20, [1, 1], [1, 1])), Limits())
+    decision = final(suite((20, [1, 1], [1, 1])))
     assert decision.verdict == Verdict.PASS
     assert decision.low < 0 < decision.high
 
 
 def test_a_big_drop_blocks():
-    cases = suite((10, [1, 1], [0, 1]), (10, [1, 1], [1, 1]))
-    decision = decide(cases, Limits())
+    decision = decide(suite((10, [1, 1], [0, 0]), (10, [1, 1], [1, 1])), Limits())
     assert decision.verdict == Verdict.BLOCK
-    assert decision.change == pytest.approx(-0.25)
+    assert decision.change == pytest.approx(-0.5)
+
+
+def test_cases_that_change_in_both_directions_are_not_noise():
+    """Four cases broke and three got fixed. That is one case worse, seen clearly."""
+    cases = suite((4, [1] * 4, [0] * 4), (3, [0] * 4, [1] * 4), (13, [1] * 4, [1] * 4))
+    decision = decide(cases, Limits())
+    assert decision.change == pytest.approx(-0.05)
+    assert decision.high - decision.low < 0.10
+
+
+def test_a_drop_that_may_be_within_the_limit_is_for_a_person():
+    cases = suite((2, [1] * 4, [0, 0, 0, 1]), (18, [1] * 4, [1] * 4))
+    early = decide(cases, Limits(max_drop=0.08))
+    assert -0.08 < early.change < early.high < 0
+    assert early.verdict == Verdict.CONTINUE
+    late = decide(cases, Limits(max_drop=0.08, max_rounds=4))
+    assert late.verdict == Verdict.REVIEW
+    assert "may be within the limit" in late.reason
+    assert decide(cases, Limits(max_drop=0.07)).verdict == Verdict.BLOCK
 
 
 def test_one_broken_case_is_not_hidden_by_the_average():
     cases = suite((1, [1] * 5, [0] * 5), (49, [1] * 5, [1] * 5))
-    decision = decide(cases, Limits())
-    assert decision.low > -0.10
+    overall = decide(cases, Limits())
+    assert overall.verdict == Verdict.PASS
+    assert suspects(cases, Limits()) == ("case-0",)
+    decision = settle(overall, cases, Limits())
     assert decision.verdict == Verdict.REVIEW
     assert decision.broken_cases == ("case-0",)
 
 
-def test_a_broken_case_gets_more_rounds_before_a_person_is_asked():
-    cases = suite((1, [1] * 2, [0] * 2), (99, [1] * 2, [1] * 2))
-    assert decide(cases, Limits()).verdict == Verdict.CONTINUE
+def test_a_case_that_nearly_always_fails_now_counts_as_broken():
+    cases = suite((1, [1] * 8, [0] * 7 + [1]), (49, [1] * 8, [1] * 8))
+    assert final(cases).broken_cases == ("case-0",)
+
+
+def test_a_case_that_was_never_reliable_is_not_called_broken():
+    cases = suite((1, [1, 0, 1, 1, 0, 1], [0, 0, 1, 0, 0, 0]), (49, [1] * 6, [1] * 6))
+    assert suspects(cases, Limits()) == ("case-0",)
+    assert final(cases).verdict == Verdict.PASS
+
+
+def test_more_cases_need_stronger_proof_that_one_is_broken():
+    """With more cases, one of them having bad luck is less surprising."""
+    odd = (1, [1] * 8, [0] * 5 + [1] * 3)
+    assert final(suite(odd, (11, [1] * 8, [1] * 8))).broken_cases
+    assert not final(suite(odd, (99, [1] * 8, [1] * 8))).broken_cases
 
 
 def test_running_out_of_rounds_asks_a_person():
-    cases = suite((3, [1, 1, 1], [0, 1, 1]), (2, [0, 1, 1], [1, 1, 1]), (7, [1] * 3, [1] * 3))
+    cases = suite((2, [1, 1, 1], [0, 1, 1]), (2, [0, 1, 1], [1, 1, 1]), (6, [1] * 3, [1] * 3))
     assert decide(cases, Limits(max_rounds=4)).verdict == Verdict.CONTINUE
     assert decide(cases, Limits(max_rounds=3)).verdict == Verdict.REVIEW
 
 
 def test_small_suites_never_pass_by_themselves():
-    decision = decide(suite((7, [1] * 9, [1] * 9)), Limits(min_rounds=9, max_rounds=9))
+    decision = final(suite((7, [1] * 9, [1] * 9)), limits=Limits(max_rounds=9))
     assert decision.verdict == Verdict.REVIEW
     assert "Only 7 cases" in decision.reason
 
 
-def test_a_new_critical_violation_blocks_at_once():
-    decision = decide(suite((20, [1], [1])), Limits(), new_violations=["never: refund"])
+def broke(old, new):
+    """`old` and `new` say how many runs of case-0, case-1… broke the rule."""
+    return [
+        BrokenRule(
+            "never call refund",
+            {f"case-{i}": runs for i, runs in enumerate(old)},
+            {f"case-{i}": runs for i, runs in enumerate(new)},
+        )
+    ]
+
+
+def test_a_rule_broken_all_over_the_suite_blocks_at_once():
+    decision = decide(suite((20, [1], [1])), Limits(), broke([0] * 5, [1] * 5))
     assert decision.verdict == Verdict.BLOCK
+    assert "never call refund (5 runs, was 0)" in decision.reason
 
 
-def test_a_single_violation_gets_more_rounds_then_goes_to_a_person():
-    once = ["never: refund"]
-    early = decide(suite((20, [1, 1], [1, 1])), Limits(), single_violations=once)
-    assert early.verdict == Verdict.CONTINUE
-    late = decide(suite((20, [1] * 5, [1] * 5)), Limits(), single_violations=once)
-    assert late.verdict == Verdict.REVIEW
-
-
-def test_a_violation_both_versions_share_goes_to_a_person():
+def test_a_rule_broken_a_few_times_gets_a_closer_look_then_goes_to_a_person():
     cases = suite((20, [1, 1], [1, 1]))
-    assert decide(cases, Limits(), known_violations=["never: refund"]).verdict == Verdict.REVIEW
+    rules = broke([0, 0], [1, 1])
+    assert decide(cases, Limits(), rules).verdict == Verdict.PASS
+    assert suspects(cases, Limits(), rules) == ("case-0", "case-1")
+    assert final(cases, rules).verdict == Verdict.REVIEW
+    assert final(cases, broke([0, 0], [3, 3])).verdict == Verdict.BLOCK
+
+
+def test_a_rule_both_versions_break_equally_often_does_not_count_against_the_change():
+    cases = suite((20, [1, 1], [1, 1]))
+    assert suspects(cases, Limits(), broke([2, 0], [1, 1])) == ()
+    assert final(cases, broke([2, 0], [1, 1])).verdict == Verdict.PASS
 
 
 def test_a_small_confirmed_drop_passes_with_a_note():
-    cases = suite((200, [1.0, 1.0], [0.97, 0.97]))
-    decision = decide(cases, Limits())
+    decision = final(suite((200, [1.0, 1.0], [0.97, 0.97])))
     assert decision.verdict == Verdict.PASS
     assert decision.small_drop
 
 
-def outcomes(drop, trials=1000, count=20, limits=Limits(), seed=1):  # noqa: B008
-    """Verdict frequencies for simulated agents that average 85%."""
-    rng = random.Random(seed)
-    tally = dict.fromkeys(Verdict, 0)
-    for _ in range(trials):
-        old_rates = [rng.betavariate(3, 0.53) for _ in range(count)]
-        new_rates = [rate * (1 - drop / 0.85) for rate in old_rates]
-        old, new = [[] for _ in old_rates], [[] for _ in old_rates]
-        verdict = Verdict.CONTINUE
-        while verdict == Verdict.CONTINUE:
-            for i in range(count):
-                old[i].append(float(rng.random() < old_rates[i]))
-                new[i].append(float(rng.random() < new_rates[i]))
-            cases = {str(i): CaseScores(old[i], new[i]) for i in range(count)}
-            verdict = decide(cases, limits).verdict
-        tally[verdict] += 1
-    return {verdict: n / trials for verdict, n in tally.items()}
+# The rest plays the whole rule, many times, against agents whose real quality is known.
+
+
+def rarely(rate, trials=600):
+    """The promise is 5%. Counting a limited number of trials adds a little noise of its own."""
+    return rate <= 0.05 + 3 * math.sqrt(0.05 * 0.95 / trials)
+
+
+def test_an_unchanged_agent_usually_passes():
+    assert outcomes(steady, 20, unchanged)[Verdict.PASS] >= 0.9
+    assert outcomes(steady, 50, unchanged, trials=300)[Verdict.PASS] >= 0.95
+
+
+@pytest.mark.parametrize("agent", [steady, erratic])
+@pytest.mark.parametrize("count", [10, 20, 50])
+def test_an_unchanged_agent_is_rarely_blocked(agent, count):
+    assert rarely(outcomes(agent, count, unchanged)[Verdict.BLOCK])
+
+
+@pytest.mark.parametrize("agent", [steady, erratic])
+@pytest.mark.parametrize("count", [10, 20, 50])
+def test_a_drop_at_the_limit_rarely_passes(agent, count):
+    assert rarely(outcomes(agent, count, worse_by(0.10))[Verdict.PASS])
+
+
+@pytest.mark.parametrize("agent", [steady, erratic])
+def test_large_drops_are_caught(agent):
+    assert outcomes(agent, 20, worse_by(0.20))[Verdict.BLOCK] >= 0.95
 
 
 @pytest.mark.parametrize("count", [10, 20, 50])
-def test_an_unchanged_agent_is_rarely_blocked(count):
-    assert outcomes(0, count=count)[Verdict.BLOCK] <= 0.065
+def test_a_broken_case_never_passes(count):
+    assert outcomes(steady, count, breaks(1), trials=300)[Verdict.PASS] == 0
 
 
-@pytest.mark.parametrize("count", [10, 20, 50])
-def test_a_drop_at_the_limit_rarely_passes(count):
-    assert outcomes(0.10, count=count)[Verdict.PASS] <= 0.065
+def test_a_few_broken_cases_are_blocked():
+    assert outcomes(steady, 20, breaks(3))[Verdict.BLOCK] >= 0.95
 
 
-def test_large_drops_are_caught():
-    assert outcomes(0.20)[Verdict.BLOCK] >= 0.85
+def test_an_agent_that_sometimes_breaks_a_critical_rule_is_not_blocked_for_it():
+    def slips(rng, count):
+        return [0.75, 0.75] + [1.0] * (count - 2)
+
+    result = outcomes(slips, 16, unchanged, critical=True)
+    assert rarely(result[Verdict.BLOCK])
+    assert result[Verdict.PASS] >= 0.7
+
+
+def test_a_case_that_now_always_breaks_a_critical_rule_is_blocked():
+    def perfect(rng, count):
+        return [1.0] * count
+
+    assert outcomes(perfect, 50, breaks(1), trials=100)[Verdict.REVIEW] == 1
+    assert outcomes(perfect, 50, breaks(1), trials=100, critical=True)[Verdict.BLOCK] == 1

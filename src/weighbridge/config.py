@@ -143,8 +143,9 @@ Scorer = Annotated[CommandScorer | DeepEvalScorer, Field(discriminator="type")]
 class LimitsConfig(Strict):
     max_drop: float = Field(default=0.10, gt=0, lt=1)
     confidence: float = Field(default=0.95, gt=0.5, lt=1)
-    min_rounds: int = Field(default=2, ge=1)
-    max_rounds: int = Field(default=5, ge=1, le=50)
+    # With a single run per case, nothing separates a change from bad luck.
+    min_rounds: int = Field(default=2, ge=2)
+    max_rounds: int = Field(default=8, ge=2, le=50)
 
     @model_validator(mode="after")
     def _ordered(self) -> LimitsConfig:

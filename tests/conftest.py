@@ -41,6 +41,11 @@ class Project:
             self.behave(name)
         self.save()
 
+    def add_cases(self, count):
+        """Cases that always pass, so that one bad case hardly moves the average."""
+        self.cases += [{"id": f"more-{i}", "input": "x"} for i in range(count)]
+        self.save()
+
     def behave(self, version, **behaviour):
         (self.root / version / "behaviour.json").write_text(json.dumps(behaviour))
 

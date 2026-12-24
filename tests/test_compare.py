@@ -61,11 +61,7 @@ def test_force_runs_an_unchanged_agent_twice(project):
 
 
 def test_one_broken_case_goes_to_a_person_who_can_approve_it(project, capsys):
-    project.cases += [
-        {"id": f"more-{i}", "input": "x", "expect": {"output": {"contains": "right"}}}
-        for i in range(30)
-    ]
-    project.save()
+    project.add_cases(30)
     project.behave("new", cases={"case-3": {"rate": 0}})
     code, report = project.compare()
     assert (code, report["verdict"]) == (3, "review")
@@ -89,14 +85,16 @@ def test_only_a_review_can_be_approved(project, capsys):
     assert "doesn't need a person" in capsys.readouterr().err
 
 
-def test_a_new_critical_violation_blocks_after_one_round(project):
+def test_breaking_a_critical_rule_everywhere_blocks_after_one_round(project):
     project.config["rules"] = [{"never": "refund", "unless_before": "check_date"}]
     project.save()
     project.behave("old", actions=["check_date", "refund"])
     project.behave("new", actions=["refund"], cases={"case-1": {"actions": ["check_date"]}})
     code, report = project.compare()
     assert (code, report["verdict"], report["rounds"]) == (1, "block", 1)
-    assert "never call refund before check_date" in report["new_violations"][0]
+    broken = report["broken_rules"][0]
+    assert "never call refund before check_date" in broken["rule"]
+    assert (broken["baseline_runs"], broken["candidate_runs"]) == (0, 11)
     assert report["tools"][0] == {"tool": "check_date", "baseline_runs": 12, "candidate_runs": 1}
 
 
@@ -129,13 +127,38 @@ def test_being_told_to_wait_many_times_does_not_use_up_retries(project):
     assert project.compare()[0] == 0
 
 
-def test_one_violation_is_not_enough_to_block(project):
+def test_breaking_a_critical_rule_once_gets_a_closer_look_then_a_person(project, capsys):
     project.config["rules"] = [{"never": "refund"}]
-    project.save()
+    project.add_cases(28)
     project.behave("new", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
     code, report = project.compare()
-    assert (code, report["verdict"], report["rounds"]) == (3, "review", 3)
-    assert "broke a critical rule in one run" in report["reason"]
+    assert (code, report["verdict"], report["rounds"]) == (3, "review", 2)
+    assert "may be luck: never call refund (1 run, was 0)" in report["reason"]
+    assert (report["rechecked"], report["extra_runs"]) == (["case-1"], 2)
+    text = capsys.readouterr().out
+    assert "| `never call refund` | 0 of 81 runs | 1 of 81 runs | `case-1` |" in text
+    assert "40 cases, 2 rounds, 162 runs (2 extra for 1 case)" in text
+
+
+def test_a_rule_the_old_version_breaks_too_is_shown_but_does_not_stop_the_change(project, capsys):
+    project.config["rules"] = [{"never": "refund"}]
+    project.save()
+    project.behave("old", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
+    project.behave("new", cases={"case-2": {"actions": ["refund"], "only_round": 1}})
+    assert project.compare()[0] == 0
+    assert "Critical rules broken" in capsys.readouterr().out
+
+
+def test_only_the_suspect_case_keeps_running(project):
+    project.config["limits"] = {"max_rounds": 6}
+    project.add_cases(28)
+    project.behave("new", cases={"case-3": {"rate": 0}})
+    code, report = project.compare()
+    assert (code, report["rounds"], report["rechecked"]) == (3, 2, ["case-3"])
+    assert len(report["worse"][0]["candidate_scores"]) == 6
+    assert len(project.calls("new")) == 2 * 40 + 4
+    # The averages count every case equally, whatever extra runs one of them had.
+    assert report["candidate"]["score"] == 39 / 40
 
 
 def test_a_long_outage_pauses_and_resumes_without_repeating_work(project, capsys):

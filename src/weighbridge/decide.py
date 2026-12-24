@@ -1,17 +1,29 @@
-"""The decision rule: pass, block, run more, or ask a person."""
+"""The decision rule: pass, block, run more, or ask a person.
+
+It works in two steps. `decide` looks at the whole suite after every round, until
+the overall change is clear. `settle` then looks at single cases, because one
+broken case hardly moves an average.
+"""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .stats import t_critical, tail_per_look
+from .stats import chance_of_drop, chance_of_split, t_critical, tail_per_look
 
 # With fewer cases than this, one odd case can swing the result, so the gate
 # may still block but never passes a change by itself.
 MIN_CASES_TO_PASS = 8
+
+# A case that drops by this much keeps running after the rest of the suite stops.
+SUSPECT_DROP = 0.5
+
+# How many cases may look broken by luck, on average, in a whole suite of the
+# most erratic cases there are. Real cases are steadier, so it's far less often.
+MAX_FALSE_ALARMS = 0.2
 
 
 class Verdict(StrEnum):
@@ -26,7 +38,7 @@ class Limits:
     max_drop: float = 0.10
     confidence: float = 0.95
     min_rounds: int = 2
-    max_rounds: int = 5
+    max_rounds: int = 8
 
 
 @dataclass(frozen=True)
@@ -41,13 +53,44 @@ class CaseScores:
         return _mean(self.candidate) - _mean(self.baseline)
 
     @property
-    def looks_broken(self) -> bool:
-        """Always worked before, never works now."""
-        return (
-            min(len(self.baseline), len(self.candidate)) >= 2
-            and min(self.baseline) == 1.0
-            and max(self.candidate) == 0.0
-        )
+    def noise(self) -> float:
+        """How uncertain `change` is, because runs of the same case differ."""
+        old, new = self.baseline, self.candidate
+        return _variance(old) / len(old) + _variance(new) / len(new)
+
+    @property
+    def is_suspect(self) -> bool:
+        return self.change <= -SUSPECT_DROP
+
+    def is_broken(self, max_luck: float) -> bool:
+        runs = min(len(self.baseline), len(self.candidate))
+        never_passes_now = self.change == -1
+        lucky = chance_of_drop(runs, -self.change * runs) if self.is_suspect else 1.0
+        return never_passes_now or lucky <= max_luck
+
+
+@dataclass(frozen=True)
+class BrokenRule:
+    """A critical rule, and how many runs of each case broke it."""
+
+    rule: str
+    baseline: Mapping[str, int]
+    candidate: Mapping[str, int]
+
+    @property
+    def old(self) -> int:
+        return sum(self.baseline.values())
+
+    @property
+    def new(self) -> int:
+        return sum(self.candidate.values())
+
+    @property
+    def worse_cases(self) -> tuple[str, ...]:
+        return tuple(c for c, runs in self.candidate.items() if runs > self.baseline.get(c, 0))
+
+    def __str__(self) -> str:
+        return f"{self.rule} ({self.new} run{'' if self.new == 1 else 's'}, was {self.old})"
 
 
 @dataclass(frozen=True)
@@ -61,86 +104,113 @@ class Decision:
     small_drop: bool = False
 
 
-def _mean(values: Sequence[float]) -> float:
-    return sum(values) / len(values)
-
-
 def change_range(cases: Sequence[CaseScores], limits: Limits) -> tuple[float, float, float]:
     """The average change in score, with the range it plausibly lies in.
+
+    The question is what the change did to these cases, so the only noise is that
+    runs of the same case differ. A change that fixes one case and breaks another
+    did both; that isn't noise.
 
     The range stays valid however many rounds were run before looking, because
     each look uses the stricter level from `tail_per_look`.
     """
-    changes = [case.change for case in cases]
-    count = len(changes)
-    average = _mean(changes)
-    if count < 2:
+    count = len(cases)
+    rounds = min(len(case.candidate) for case in cases)
+    average = _mean([case.change for case in cases])
+    if count < 2 or rounds < 2:
         return average, -1.0, 1.0
-    rounds = min(min(len(c.baseline), len(c.candidate)) for c in cases)
-    variance = sum((c - average) ** 2 for c in changes) / (count - 1)
     # Seeing no differences is not proof that there are none. Adding one
     # imaginary run that disagreed keeps the range honest when all runs agree.
-    error = math.sqrt(variance / count + 1 / (count * rounds) ** 2)
-    first = min(limits.min_rounds, limits.max_rounds)
-    tail = tail_per_look(1 - limits.confidence, first, limits.max_rounds)
-    margin = t_critical(tail, count - 1) * error
+    noise = sum(case.noise for case in cases) / count**2 + 1 / (count * rounds) ** 2
+    tail = tail_per_look(1 - limits.confidence, limits.min_rounds, limits.max_rounds)
+    # Usually only a few cases vary, so this uses far fewer degrees of freedom
+    # than the number of runs would suggest.
+    margin = t_critical(tail, count - 1) * math.sqrt(noise)
     return average, max(-1.0, average - margin), min(1.0, average + margin)
 
 
 def decide(
-    cases: Mapping[str, CaseScores],
-    limits: Limits,
-    *,
-    new_violations: Sequence[str] = (),
-    single_violations: Sequence[str] = (),
-    known_violations: Sequence[str] = (),
+    cases: Mapping[str, CaseScores], limits: Limits, broken_rules: Sequence[BrokenRule] = ()
 ) -> Decision:
-    """Decide after a finished round.
-
-    `new_violations` are critical rules only the new version broke, in two or more runs.
-    `single_violations` are the same, but seen in just one run. That can be bad luck.
-    `known_violations` are critical rules both versions broke.
-    """
-    rounds = min(min(len(c.baseline), len(c.candidate)) for c in cases.values())
+    """Judge the overall change after a round of the whole suite."""
+    rounds = min(len(case.candidate) for case in cases.values())
     average, low, high = change_range(list(cases.values()), limits)
-    broken = tuple(name for name, case in cases.items() if case.looks_broken)
+    limit = f"{limits.max_drop * 100:g} points"
 
     def result(verdict: Verdict, reason: str, small_drop: bool = False) -> Decision:
-        return Decision(verdict, average, low, high, reason, broken, small_drop)
+        return Decision(verdict, average, low, high, reason, (), small_drop)
 
-    if new_violations:
-        return result(Verdict.BLOCK, f"The new version broke a critical rule: {new_violations[0]}")
+    if rule := _clearly_more_often(broken_rules, limits):
+        return result(Verdict.BLOCK, _broke_clearly(rule))
     if rounds < limits.min_rounds:
         return result(Verdict.CONTINUE, "Not enough rounds yet")
-
-    out_of_rounds = rounds >= limits.max_rounds
-    limit = f"{limits.max_drop * 100:g}"
-    doubt = None
-    if broken:
-        doubt = f"{_count(broken, 'case')} always passed before and never passes now"
-    elif single_violations:
-        doubt = f"The new version broke a critical rule in one run: {single_violations[0]}"
-    elif known_violations:
-        doubt = f"Both versions broke a critical rule: {known_violations[0]}"
-
     if low > -limits.max_drop:
-        if doubt is None and len(cases) < MIN_CASES_TO_PASS:
-            doubt = f"Only {len(cases)} cases; at least {MIN_CASES_TO_PASS} are needed to pass"
-        if doubt is None:
-            return result(
-                Verdict.PASS, f"A drop of {limit} points or more is ruled out", small_drop=high < 0
-            )
-        if (broken or single_violations) and not out_of_rounds:
-            return result(Verdict.CONTINUE, doubt)
-        return result(Verdict.REVIEW, doubt)
+        return result(Verdict.PASS, f"A drop of {limit} or more is ruled out", high < 0)
+    if high < 0 and average <= -limits.max_drop:
+        return result(Verdict.BLOCK, "The new version is clearly worse, and past the limit")
+    if rounds < limits.max_rounds:
+        return result(Verdict.CONTINUE, "Not clear yet")
     if high < 0:
-        return result(
-            Verdict.BLOCK, f"The new version is worse, and the drop could be over {limit} points"
-        )
-    if out_of_rounds:
-        return result(Verdict.REVIEW, doubt or "The runs don't settle it either way")
-    return result(Verdict.CONTINUE, "Not clear yet")
+        return result(Verdict.REVIEW, "The new version is worse, but it may be within the limit")
+    return result(Verdict.REVIEW, "The runs don't settle it either way")
 
 
-def _count(items: Sequence[str], noun: str) -> str:
-    return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+def suspects(
+    cases: Mapping[str, CaseScores], limits: Limits, broken_rules: Sequence[BrokenRule] = ()
+) -> tuple[str, ...]:
+    """Cases that need more runs, to tell bad luck from something really broken."""
+    if _clearly_more_often(broken_rules, limits):
+        return ()
+    worse = {case for rule in broken_rules if rule.new > rule.old for case in rule.worse_cases}
+    return tuple(name for name, case in cases.items() if case.is_suspect or name in worse)
+
+
+def settle(
+    decision: Decision,
+    cases: Mapping[str, CaseScores],
+    limits: Limits,
+    broken_rules: Sequence[BrokenRule] = (),
+) -> Decision:
+    """The final verdict, once every suspect case has had its extra runs."""
+    if decision.verdict == Verdict.BLOCK:
+        return decision
+    if rule := _clearly_more_often(broken_rules, limits):
+        return replace(decision, verdict=Verdict.BLOCK, reason=_broke_clearly(rule))
+    max_luck = MAX_FALSE_ALARMS / len(cases)
+    broken = tuple(name for name, case in cases.items() if case.is_broken(max_luck))
+    if broken:
+        doubt = f"{len(broken)} case{'s' if len(broken) > 1 else ''} got much worse"
+    elif more_often := [rule for rule in broken_rules if rule.new > rule.old]:
+        doubt = f"The new version broke a critical rule, which may be luck: {more_often[0]}"
+    elif decision.verdict == Verdict.PASS and len(cases) < MIN_CASES_TO_PASS:
+        doubt = f"Only {len(cases)} cases; at least {MIN_CASES_TO_PASS} are needed to pass"
+    else:
+        return decision
+    return replace(decision, verdict=Verdict.REVIEW, reason=doubt, broken_cases=broken)
+
+
+def _clearly_more_often(rules: Sequence[BrokenRule], limits: Limits) -> BrokenRule | None:
+    """The first rule the new version broke more often than luck explains.
+
+    An agent that sometimes slips will slip in the new version too, so a rule
+    that both versions break about equally often says nothing about the change.
+    """
+    for rule in rules:
+        if chance_of_split(rule.new, rule.old) <= 1 - limits.confidence:
+            return rule
+    return None
+
+
+def _broke_clearly(rule: BrokenRule) -> str:
+    return f"The new version broke a critical rule clearly more often: {rule}"
+
+
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _variance(values: Sequence[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    average = _mean(values)
+    return sum((value - average) ** 2 for value in values) / (len(values) - 1)

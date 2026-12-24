@@ -12,7 +12,7 @@ rules:
 
 limits:
   max_drop: 0.10
-  max_rounds: 5
+  max_rounds: 8
 
 # One person maintains this repository, so they decide on their own changes.
 github:

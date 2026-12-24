@@ -57,6 +57,15 @@ class ToolChange(BaseModel):
     candidate_runs: int
 
 
+class RuleChange(BaseModel):
+    """How many runs broke a critical rule, and the cases where the new version did so more."""
+
+    rule: str
+    baseline_runs: int
+    candidate_runs: int
+    cases: list[str]
+
+
 class SideTotals(BaseModel):
     label: str
     runs: int
@@ -85,10 +94,11 @@ class Report(BaseModel):
     worse: list[CaseChange] = []
     better: list[str] = []
     tools: list[ToolChange] = []
-    new_violations: list[str] = []
-    single_violations: list[str] = []
-    known_violations: list[str] = []
+    broken_rules: list[RuleChange] = []
     grading_edited: bool = False
+    # Runs beyond the whole rounds, for cases that needed a closer look.
+    extra_runs: int = 0
+    rechecked: list[str] = []
     fresh_runs: int = 0
     resume_at: float | None = None
 
@@ -102,10 +112,7 @@ def build_report(
     grading_edited: bool = False,
 ) -> Report:
     decision = outcome.decision
-    # A paused round may have scored nothing, or only part of what was asked for.
-    rounds = min(
-        (len(items) for sides in outcome.runs.values() for items in sides.values()), default=0
-    )
+    rounds = outcome.rounds
     verdict: ReportVerdict
     if outcome.paused is not None:
         verdict, reason = "paused", outcome.paused.reason
@@ -113,13 +120,22 @@ def build_report(
         assert decision is not None
         verdict, reason = _final(decision.verdict), decision.reason
     broken = decision.broken_cases if decision else ()
+    # Extra runs of a few cases would tilt an average, so those use whole rounds only.
+    whole: Collected = {
+        case_id: {side: items[:rounds] for side, items in sides.items()}
+        for case_id, sides in outcome.runs.items()
+    }
+    extra = {
+        case_id: sum(len(items) - rounds for items in sides.values())
+        for case_id, sides in outcome.runs.items()
+    }
     changes = _case_changes(suite, outcome.runs, broken) if rounds else []
     report = Report(
         id=comparison_id(baseline, candidate, suite, outcome.runs),
         verdict=verdict,
         reason=reason,
-        baseline=_totals(baseline, "baseline", outcome.runs),
-        candidate=_totals(candidate, "candidate", outcome.runs),
+        baseline=_totals(baseline, "baseline", whole),
+        candidate=_totals(candidate, "candidate", whole),
         candidate_commit=candidate.commit,
         cases=len(suite.cases),
         rounds=rounds,
@@ -131,11 +147,19 @@ def build_report(
         small_drop=decision.small_drop if decision else False,
         worse=sorted((c for c in changes if c.change < 0), key=lambda c: (not c.broken, c.change)),
         better=[c.id for c in changes if c.change > 0],
-        tools=_tool_changes(outcome.runs),
-        new_violations=list(outcome.violations.new),
-        single_violations=list(outcome.violations.single),
-        known_violations=list(outcome.violations.known),
+        tools=_tool_changes(whole),
+        broken_rules=[
+            RuleChange(
+                rule=item.rule,
+                baseline_runs=item.old,
+                candidate_runs=item.new,
+                cases=list(item.worse_cases),
+            )
+            for item in outcome.broken_rules
+        ],
         grading_edited=grading_edited,
+        extra_runs=sum(extra.values()),
+        rechecked=[case_id for case_id, count in extra.items() if count],
         fresh_runs=outcome.fresh_runs,
         resume_at=outcome.paused.resume_at if outcome.paused else None,
     )

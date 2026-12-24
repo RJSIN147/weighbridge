@@ -1,9 +1,10 @@
+from itertools import product
 from statistics import NormalDist
 
 import pytest
 from scipy.stats import t
 
-from weighbridge.stats import t_critical, tail_per_look
+from weighbridge.stats import chance_of_drop, chance_of_split, t_critical, tail_per_look
 
 
 @pytest.mark.parametrize("df", [1, 2, 7, 19, 60, 500])
@@ -21,3 +22,19 @@ def test_tail_per_look_matches_published_constants(looks, constant):
 
 def test_a_single_look_needs_no_correction():
     assert tail_per_look(0.05, 3, 3) == 0.05
+
+
+def test_chance_of_drop_matches_counting_every_outcome():
+    """Every way two sets of 4 coin flips can fall."""
+    flips = list(product([0, 1], repeat=4))
+    for drop in range(1, 5):
+        ways = sum(sum(old) - sum(new) >= drop for old in flips for new in flips)
+        assert chance_of_drop(4, drop) == pytest.approx(ways / 4**4)
+
+
+def test_chance_of_split_matches_counting_every_outcome():
+    """Every way 6 mishaps can fall on the old or the new side."""
+    for new in range(7):
+        ways = sum(sum(sides) >= new for sides in product([0, 1], repeat=6))
+        assert chance_of_split(new, 6 - new) == pytest.approx(ways / 2**6)
+    assert chance_of_split(0, 0) == 1

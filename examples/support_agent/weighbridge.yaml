@@ -14,7 +14,7 @@ rules:
 
 limits:
   max_drop: 0.10
-  max_rounds: 3
+  max_rounds: 5
 
 # Groq's free tier when this was written: 10 requests and 8,000 tokens a minute,
 # and 100 requests a day for each model.

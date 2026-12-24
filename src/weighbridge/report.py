@@ -33,7 +33,7 @@ def render(
     if decision:
         word = "Approved" if decision.approved else "Rejected"
         lines += [f"**{word} by {_plain(decision.person)}:** {_plain(decision.reason)}", ""]
-    lines += [f"{_plain(report.reason)}.", ""]
+    lines += [f"{_plain(report.reason[:1].upper() + report.reason[1:]).rstrip('.')}.", ""]
     if report.verdict == "paused":
         lines += [_when_to_resume(report), ""]
     if report.grading_edited:
@@ -44,7 +44,8 @@ def render(
         ]
     if report.change is not None:
         lines += _numbers(report)
-    lines += _violations(report)
+    if report.broken_rules:
+        lines += _broken_rules(report)
     lines += _worse(report)
     if report.tools:
         lines += _tools(report)
@@ -97,9 +98,8 @@ def _numbers(report: Report) -> list[str]:
     lines.append(f"| Time per run | {old.seconds:.1f}s | {new.seconds:.1f}s |")
     lines += [
         "",
-        f"**Change:** {points(report.change)}. The true change is likely between"
-        f" {points(report.low)} and {points(report.high)}. The limit is a drop of"
-        f" {report.max_drop * 100:g} points.",
+        f"**Change on these cases:** {points(report.change)}. {_likely(report.low, report.high)}"
+        f" The limit is a drop of {report.max_drop * 100:g} points.",
         "",
     ]
     if report.small_drop:
@@ -107,16 +107,28 @@ def _numbers(report: Report) -> list[str]:
     return lines
 
 
-def _violations(report: Report) -> list[str]:
-    lines = []
-    for title, items in (
-        ("Critical rules only the new version broke", report.new_violations),
-        ("Critical rules the new version broke in a single run", report.single_violations),
-        ("Critical rules both versions broke", report.known_violations),
-    ):
-        if items:
-            lines += [f"### {title}", "", *(f"- {_code(item)}" for item in items), ""]
-    return lines
+def _likely(low: float, high: float) -> str:
+    if (low, high) == (-1, 1):
+        return "That is too few runs to tell a change from luck."
+    return f"Runs vary, so the true change is likely between {points(low)} and {points(high)}."
+
+
+def _broken_rules(report: Report) -> list[str]:
+    """Counts every run, because extra runs are how a broken rule gets confirmed."""
+    runs = report.baseline.runs + report.extra_runs // 2
+    lines = [
+        "### Critical rules broken",
+        "",
+        "| Rule | Old | New | Cases where the new version is worse |",
+        "|---|---|---|---|",
+    ]
+    lines += [
+        f"| {_code(item.rule)} | {item.baseline_runs} of {runs} runs"
+        f" | {item.candidate_runs} of {runs} runs"
+        f" | {', '.join(_code(case) for case in item.cases) or 'none'} |"
+        for item in report.broken_rules
+    ]
+    return [*lines, ""]
 
 
 def _worse(report: Report) -> list[str]:
@@ -135,7 +147,7 @@ def _worse(report: Report) -> list[str]:
 
 def _case(case: CaseChange) -> list[str]:
     old, new = case.baseline_scores, case.candidate_scores
-    note = " (always passed before, never passes now)" if case.broken else ""
+    note = " (too big a drop to be luck)" if case.broken else ""
     return [
         "<details>",
         f"<summary><code>{case.id}</code>: {_tally(old)} → {_tally(new)}{note}</summary>",
@@ -192,13 +204,18 @@ def _when_to_resume(report: Report) -> str:
 
 
 def _runs(report: Report) -> str:
-    total = report.baseline.runs + report.candidate.runs
+    total = report.baseline.runs + report.candidate.runs + report.extra_runs
     if not total:
         return "no runs used" if not report.fresh_runs else f"{report.fresh_runs} runs so far"
-    rounds = f"{report.rounds} round{'' if report.rounds == 1 else 's'}"
+    text = f"{_count(report.cases, 'case')}, {_count(report.rounds, 'round')}, {total} runs"
+    if report.rechecked:
+        text += f" ({report.extra_runs} extra for {_count(len(report.rechecked), 'case')})"
     saved = total - report.fresh_runs
-    reused = f", {saved} of them saved from before" if saved > 0 else ""
-    return f"{report.cases} cases, {rounds}, {total} runs{reused}"
+    return text + (f", {saved} of them saved from before" if saved > 0 else "")
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
 def _tally(scores: list[float]) -> str:

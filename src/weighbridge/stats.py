@@ -132,3 +132,21 @@ def tail_per_look(alpha: float, first_round: int, last_round: int) -> float:
         else:
             high = middle
     return 1 - _NORMAL.cdf(high)
+
+
+def chance_of_split(new: int, old: int) -> float:
+    """How often at least `new` of `new + old` mishaps would land on the new side by luck."""
+    total = new + old
+    ways = sum(math.comb(total, k) for k in range(new, total + 1))
+    return float(ways / 2**total)
+
+
+def chance_of_drop(runs: int, drop: float) -> float:
+    """How often a case would lose at least `drop` passes in `runs` runs by luck alone.
+
+    This is for the most erratic case there is, one that passes half the time in
+    both versions, so for any real case the chance is lower.
+    """
+    lost = math.floor(drop + 1e-9)
+    ways = sum(math.comb(2 * runs, k) for k in range(runs + lost, 2 * runs + 1))
+    return float(ways / 4**runs)

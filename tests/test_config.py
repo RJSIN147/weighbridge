@@ -22,7 +22,7 @@ def test_loads_a_small_project(tmp_path):
     ("config", "cases", "message"),
     [
         (CONFIG + "limts: {}\n", "- {id: a, input: hi}", "limts"),
-        (CONFIG + "limits: {min_rounds: 6}\n", "- {id: a, input: hi}", "min_rounds"),
+        (CONFIG + "limits: {min_rounds: 9}\n", "- {id: a, input: hi}", "min_rounds"),
         (CONFIG, "- {id: a, input: 1}\n- {id: a, input: 2}", "share the id"),
         (CONFIG, "- {id: a, input: 1, rules: [{nver: x}]}", "case a: rules.0.nver"),
         (CONFIG, "- {id: a, input: 1, fixture: gone}", "fixture folder"),
