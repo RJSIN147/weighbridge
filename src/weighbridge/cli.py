@@ -168,7 +168,13 @@ def _compare_versions(args: argparse.Namespace) -> int:
         else:
             print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
             outcome = Comparison(
-                suite, baseline, candidate, store, data, on_round=_print_round, on_run=_print_run
+                suite,
+                baseline,
+                candidate,
+                store,
+                data,
+                on_round=_print_round,
+                on_progress=Progress(),
             ).run()
             report = build_report(
                 suite, baseline, candidate, outcome, grading_edited=grading_edited
@@ -226,16 +232,27 @@ def _how_to_decide(report: Report) -> str:
 
 
 def _print_round(number: int, decision: Decision) -> None:
+    clear = "\r\033[K" if sys.stderr.isatty() else ""
     state = "not clear yet" if decision.verdict == Verdict.CONTINUE else decision.verdict.value
     print(
-        f"\rRound {number}: {points(decision.low)} to {points(decision.high)}, {state}",
+        f"{clear}Round {number}: {points(decision.low)} to {points(decision.high)}, {state}",
         file=sys.stderr,
     )
 
 
-def _print_run(done: int, total: int) -> None:
-    if sys.stderr.isatty():
-        print(f"\r  {done} of {total} runs ", end="", file=sys.stderr, flush=True)
+class Progress:
+    """One line that updates in a terminal, or a line now and then in a log."""
+
+    def __init__(self, every: float = 30) -> None:
+        self._every = every
+        self._last = time.monotonic()
+
+    def __call__(self, text: str) -> None:
+        if sys.stderr.isatty():
+            print(f"\r\033[K  {text}", end="", file=sys.stderr, flush=True)
+        elif time.monotonic() - self._last >= self._every:
+            print(f"  {text}", file=sys.stderr, flush=True)
+            self._last = time.monotonic()
 
 
 def _open_store(project: Path) -> Store:

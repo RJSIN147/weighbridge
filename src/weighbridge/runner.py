@@ -66,7 +66,7 @@ class Comparison:
         data: Path,
         *,
         on_round: Callable[[int, Decision], None] = lambda number, decision: None,
-        on_run: Callable[[int, int], None] = lambda done, total: None,
+        on_progress: Callable[[str], None] = lambda text: None,
         pacer: Pacer | None = None,
     ) -> None:
         settings = suite.config.runner
@@ -75,7 +75,7 @@ class Comparison:
         self._store = store
         self._data = data
         self._on_round = on_round
-        self._on_run = on_run
+        self._on_progress = on_progress
         self._processes = ProcessGroup()
         self._pacer = pacer or Pacer(suite.config.budget, store, max_wait=settings.max_wait_seconds)
         self._scorer = build_scorer(suite, self._processes)
@@ -86,6 +86,8 @@ class Comparison:
 
     def run(self) -> Outcome:
         for version in self._versions.values():
+            if version.agent.setup:
+                self._on_progress(f"setting up {version.label}")
             run_setup(version, self._data)
         collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
         decision: Decision | None = None
@@ -147,7 +149,7 @@ class Comparison:
                 error = future.exception()
                 if error is None:
                     self._fresh += 1
-                    self._on_run(done, len(jobs))
+                    self._on_progress(f"round {number}: {done} of {len(jobs)} runs")
                 elif problem is None:
                     # Let runs that already started finish and be saved.
                     problem = error
@@ -239,8 +241,13 @@ class Comparison:
     def _score_round(self, number: int) -> dict[str, dict[Side, ScoredRun]]:
         jobs = [(case, side) for case in self._suite.cases for side in SIDES]
         with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
+            scored = []
             try:
-                scored = list(pool.map(lambda job: self._score(job[0], job[1], number), jobs))
+                for item in pool.map(lambda job: self._score(job[0], job[1], number), jobs):
+                    scored.append(item)
+                    if self._scorer is not None:
+                        done = f"{len(scored)} of {len(jobs)}"
+                        self._on_progress(f"round {number}: {done} runs scored")
             except BaseException:
                 self._judge_pacer.stop()
                 raise

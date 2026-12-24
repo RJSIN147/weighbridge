@@ -74,6 +74,10 @@ If the provider is down or over its limit, print
 `{"error": {"message": "...", "retryable": true, "retry_after": 30}}`. The run is retried and never
 counts as a wrong answer. Any other crash counts against the version that crashed.
 
+Each version runs in its own folder, so it can have its own dependencies. If they need installing,
+add a `setup` command such as `uv sync`. It runs once in each version's folder, including your
+working copy, so it has to be safe to repeat.
+
 The gate doesn't sandbox your agent. Point its tools at fakes, as the example does.
 
 ## Say what's right
