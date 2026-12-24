@@ -33,11 +33,10 @@ asked for it. The table shows all saved runs scored without it.
 
 ## Try it
 
-You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). It isn't on PyPI yet, so
-install it from a clone:
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv tool install .
+uv tool install git+https://github.com/RJSIN147/weighbridge
 cd your-agent
 weighbridge init       # writes weighbridge.yaml and cases.yaml
 weighbridge check      # checks them, and says how many runs a comparison can take
@@ -124,8 +123,8 @@ approved.
 
 ## Use it on GitHub
 
-Copy the two files in [examples/workflows](examples/workflows) to `.github/workflows`, replace
-`OWNER`, add your API key as a secret, and make the `weighbridge` status a required check.
+Copy the two files in [examples/workflows](examples/workflows) to `.github/workflows`, add your API
+key as a secret, and make the `weighbridge` status a required check.
 
 Cases, rules and limits are read from the old version, so a pull request can't change its own
 grading. The report says so when one tries. This guards against mistakes, not against a teammate

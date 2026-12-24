@@ -16,4 +16,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: OWNER/weighbridge/decide@main
+      - uses: RJSIN147/weighbridge/decide@main
