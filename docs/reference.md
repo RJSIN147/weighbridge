@@ -160,9 +160,11 @@ A judge that is often wrong hides part of a drop, so check with code what code c
 | `compare --baseline HEAD~1` | Compares with another version: a commit, a branch or a folder. `./main` is a folder even if there is a branch called `main` |
 | `compare --grade-with candidate` | Uses the new version's cases, rules, scorer and limits |
 | `compare --force` | Runs even if the agent didn't change, to see how much it varies |
+| `compare --json report.json` | Also writes the report as JSON |
 | `history`, `show` | Past comparisons |
 | `approve <id> --reason "..."`, `reject` | Your decision, when a comparison needs one |
 
 Exit codes: 0 pass, 1 block, 2 a problem to fix, 3 needs a person, 75 paused.
 
-If you edit the agent while it runs, the comparison stops and asks you to start again.
+Comparisons in the same folder take turns. If you edit the agent while it runs, the comparison stops
+and asks you to start again.

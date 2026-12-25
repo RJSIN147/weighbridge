@@ -7,10 +7,15 @@ import os
 import shlex
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
+
+# Of what a command prints, only the end is kept. The result is on its last line.
+MAX_OUTPUT = 50_000_000
 
 # The token could approve the agent's own change. Git sets the others in its hooks, where
 # they would point every git command at the hook's repository, whatever folder it runs in.
@@ -31,6 +36,10 @@ class Finished:
     timed_out: bool
 
 
+class Stopped(Exception):
+    """The command was killed by `kill_all`, or never started because of it."""
+
+
 class ProcessGroup:
     """Starts commands and can kill all of them at once, for Ctrl-C."""
 
@@ -48,44 +57,49 @@ class ProcessGroup:
         timeout: float,
     ) -> Finished:
         started = time.monotonic()
-        with self._lock:
-            if self._closed:
-                raise InterruptedError("stopping")
-            process = subprocess.Popen(
-                shlex.split(command),
-                cwd=cwd,
-                env=child_env(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                start_new_session=True,
-            )
-            self._running.add(process)
-        timed_out = False
-        try:
+        # Files instead of pipes, because something the command leaves running can keep a
+        # pipe open. Waiting for the pipe would then take longer than any time limit.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            with self._lock:
+                if self._closed:
+                    raise Stopped
+                process = subprocess.Popen(
+                    shlex.split(command),
+                    cwd=cwd,
+                    env=child_env(),
+                    stdin=subprocess.PIPE,
+                    stdout=out,
+                    stderr=err,
+                    text=True,
+                    encoding="utf-8",
+                    start_new_session=True,
+                )
+                self._running.add(process)
+            timed_out = False
             try:
-                stdout, stderr = process.communicate(stdin, timeout=timeout)
+                process.communicate(stdin, timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
+            finally:
                 _kill(process)
-                stdout, stderr = process.communicate()
-        finally:
-            _kill(process)
-            with self._lock:
-                self._running.discard(process)
-        if self._closed:
-            raise InterruptedError("stopping")
-        seconds = time.monotonic() - started
-        return Finished(process.returncode, stdout, stderr, seconds, timed_out)
+                process.wait()
+                with self._lock:
+                    self._running.discard(process)
+            if self._closed:
+                raise Stopped
+            seconds = time.monotonic() - started
+            return Finished(process.returncode, _end(out), _end(err), seconds, timed_out)
 
     def kill_all(self) -> None:
         with self._lock:
             self._closed = True
             for process in self._running:
                 _kill(process)
+
+
+def _end(file: IO[bytes]) -> str:
+    file.seek(max(0, file.seek(0, os.SEEK_END) - MAX_OUTPUT))
+    return file.read().decode(errors="replace")
 
 
 def _kill(process: subprocess.Popen[str]) -> None:

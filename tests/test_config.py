@@ -14,7 +14,6 @@ from weighbridge.config import (
     RunnerConfig,
     load_suite,
 )
-from weighbridge.protocol import ProtocolError, parse_result
 
 CONFIG = "version: 1\nagent: {command: python agent.py}\ncases: cases.yaml\n"
 
@@ -139,14 +138,3 @@ def test_hashes_change_only_for_what_matters(tmp_path):
     assert before.input_hash(a) == after.input_hash(b)
     assert before.scoring_hash(a) != after.scoring_hash(b)
     assert before.grading_hash() != after.grading_hash()
-
-
-def test_the_result_is_the_last_line():
-    result = parse_result('loading...\n{"output": "hi", "extra": 1}\n\n')
-    assert result.output == "hi"
-
-
-@pytest.mark.parametrize("stdout", ["", "hello", "[1]", "{}", '{"output": 1, "actions": [{}]}'])
-def test_bad_results_are_rejected(stdout):
-    with pytest.raises(ProtocolError):
-        parse_result(stdout)

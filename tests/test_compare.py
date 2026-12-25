@@ -526,6 +526,50 @@ def test_runs_of_files_that_were_edited_meanwhile_are_thrown_away(project):
     assert project.compare()[0] == 0
 
 
+def test_two_comparisons_take_turns(project):
+    project.behave("new", note="x")
+    both = [project.start("compare", "--baseline=old", "--candidate=new") for _ in range(2)]
+    errors = "".join(process.communicate(timeout=60)[1] for process in both)
+    assert [process.returncode for process in both] == [0, 0]
+    assert "Waiting for another comparison" in errors
+    assert len(project.calls("old")) == len(project.calls("new")) == 36
+
+
+def test_problems_never_look_like_a_block(project, capsys):
+    def problem():
+        code, _ = project.compare()
+        return code, capsys.readouterr().err
+
+    project.behave("new", note="x")
+    project.config["agent"]["command"] = "./behaviour.json"
+    project.save()
+    code, text = problem()
+    assert code == 2 and "can't start" in text and "Traceback" not in text
+    project.config["agent"]["setup"] = "no-such-program"
+    project.save()
+    code, text = problem()
+    assert code == 2 and "can't run the setup command" in text and "Traceback" not in text
+    (project.root / ".weighbridge" / "weighbridge.db").write_text("not a database " * 100)
+    code, text = problem()
+    assert code == 2 and "something unexpected went wrong: file is not a database" in text
+
+
+def test_a_report_that_cannot_be_written_is_noticed_before_any_run(project, capsys):
+    project.behave("new", note="x")
+    assert project.run("compare", "--baseline=old", "--candidate=new", "--json=/no/such/r") == 2
+    assert "its folder doesn't exist" in capsys.readouterr().err
+    assert project.calls("old") == []
+
+
+def test_an_old_report_is_not_left_behind(project):
+    project.behave("new", note="x")
+    project.compare()
+    path = project.root / "report.json"
+    path.write_text('{"verdict": "pass"}')
+    code = project.run("compare", "--baseline=gone", "--candidate=new", f"--json={path}")
+    assert code == 2 and "verdict" not in json.loads(path.read_text())
+
+
 def test_a_signal_never_interrupts_the_thread_pool_itself(project, monkeypatch):
     """An exception raised inside the pool's own code can break its locks."""
     submitted = []

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import getpass
 import json
 import os
@@ -10,6 +12,8 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import __version__
@@ -55,12 +59,19 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     signal.signal(signal.SIGTERM, _interrupt)
     try:
+        if not args.project.is_dir():
+            raise ConfigError(f"{args.project} isn't a folder")
         return int(args.run(args))
     except ConfigError as error:
         print(f"weighbridge: {error}", file=sys.stderr)
         return EXIT_PROBLEM
     except KeyboardInterrupt:
         return EXIT_CODES["paused"]
+    except Exception as error:
+        # Python itself would exit with 1, which means block.
+        traceback.print_exc()
+        print(f"weighbridge: something unexpected went wrong: {error}", file=sys.stderr)
+        return EXIT_PROBLEM
 
 
 def _interrupt(signum: int, frame: object) -> None:
@@ -156,20 +167,34 @@ def _check(args: argparse.Namespace) -> int:
     return 0
 
 
+@contextlib.contextmanager
+def _take_turns(project: Path) -> Iterator[Store]:
+    """Open the store when no other comparison in this project is running.
+
+    They would run the same agent twice, and go over the provider's limits together.
+    """
+    data = data_folder(project)
+    with (data / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for another comparison in this folder to finish", file=sys.stderr)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        with contextlib.closing(Store(data / "weighbridge.db")) as store:
+            yield store
+
+
 def _try(args: argparse.Namespace) -> int:
     project = args.project.resolve()
     _load_env_file(project)
-    version = resolve(args.version, project)
-    suite = load_suite(version.root)
-    data = data_folder(project)
-    store = Store(data / "weighbridge.db")
     try:
-        tried = _run_once(suite, version, store)
+        with _take_turns(project) as store:
+            version = resolve(args.version, project)
+            suite = load_suite(version.root)
+            tried = _run_once(suite, version, store)
     except Paused as paused:
         print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
         return EXIT_CODES["paused"]
-    finally:
-        store.close()
     failing, never_called = failed_cases(suite, tried), tools_never_called(suite, tried)
     print(for_terminal(render_try(failing, len(suite.cases), never_called)))
     return 0
@@ -186,69 +211,62 @@ def _run_once(suite: Suite, version: Version, store: Store) -> Tried:
 
 
 def _compare(args: argparse.Namespace) -> int:
+    if args.json:
+        if not args.json.parent.is_dir():
+            raise ConfigError(f"can't write {args.json}: its folder doesn't exist")
+        # If this ends early, nobody should take an older report for its result.
+        args.json.unlink(missing_ok=True)
+    project = args.project.resolve()
+    _load_env_file(project)
     try:
-        return _compare_versions(args)
+        with _take_turns(project) as store:
+            return _compare_versions(args, project, store)
     except ConfigError as error:
         if args.json:
             args.json.write_text(json.dumps({"problem": redact(str(error), os.environ)}))
         raise
 
 
-def _compare_versions(args: argparse.Namespace) -> int:
-    project = args.project.resolve()
-    _load_env_file(project)
+def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> int:
     baseline, candidate = _resolve_both(args.baseline, args.candidate, project)
     suite, grading_edited = _choose_suite(baseline, candidate, args.grade_with)
-    data = data_folder(project)
-    store = Store(data / "weighbridge.db")
-    try:
-        if not baseline.has_agent:
+    if not baseline.has_agent:
+        report = _first_report(suite, baseline, candidate, store)
+    elif baseline.fingerprint == candidate.fingerprint and not args.force:
+        unwatched = unwatched_changes(baseline, candidate)
+        report = skipped_report(
+            "unchanged",
+            suite,
+            baseline,
+            candidate,
+            grading_edited=grading_edited,
+            unwatched=unwatched,
+        )
+        if not unwatched:
+            hint = "If you already committed the edit, add: --baseline HEAD~1"
+            print(hint, file=sys.stderr)
+    else:
+        print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
+        comparison = Comparison(
+            suite, baseline, candidate, store, on_round=_print_round, on_progress=Progress()
+        )
+        try:
+            outcome = comparison.run()
+            report = build_report(
+                suite, baseline, candidate, outcome, grading_edited=grading_edited
+            )
+        except NothingWorks:
+            if baseline.has_config:
+                raise
+            # The agent was there, but not yet in a form the gate can run.
             report = _first_report(suite, baseline, candidate, store)
-        elif baseline.fingerprint == candidate.fingerprint and not args.force:
-            unwatched = unwatched_changes(baseline, candidate)
-            report = skipped_report(
-                "unchanged",
-                suite,
-                baseline,
-                candidate,
-                grading_edited=grading_edited,
-                unwatched=unwatched,
-            )
-            if not unwatched:
-                hint = "If you already committed the edit, add: --baseline HEAD~1"
-                print(hint, file=sys.stderr)
-        else:
-            print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
-            comparison = Comparison(
-                suite,
-                baseline,
-                candidate,
-                store,
-                on_round=_print_round,
-                on_progress=Progress(),
-            )
-            try:
-                report = build_report(
-                    suite,
-                    baseline,
-                    candidate,
-                    comparison.run(),
-                    grading_edited=grading_edited,
-                )
-            except NothingWorks:
-                if baseline.has_config:
-                    raise
-                # The agent was there, but not yet in a form the gate can run.
-                report = _first_report(suite, baseline, candidate, store)
-        store.save_comparison(report.id, report.verdict, report.model_dump_json())
-        decision = store.last_decision(report.id)
-        text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
-        print(for_terminal(text))
-        if args.json:
-            args.json.write_text(report.model_dump_json(indent=2) + "\n")
-        return _exit_code(report, decision)
-    finally:
-        store.close()
+    store.save_comparison(report.id, report.verdict, report.model_dump_json())
+    decision = store.last_decision(report.id)
+    text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
+    print(for_terminal(text))
+    if args.json:
+        args.json.write_text(report.model_dump_json(indent=2) + "\n")
+    return _exit_code(report, decision)
 
 
 def _first_report(suite: Suite, baseline: Version, candidate: Version, store: Store) -> Report:

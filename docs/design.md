@@ -229,6 +229,8 @@ per model, so the runner treats calls as the scarce resource.
 - Runs are saved under the version's content, the case's content and the round
   number. Starting again finds them and carries on. The same lookup reuses the
   old version's runs in later comparisons.
+- Two comparisons in the same folder take turns. Together they would run the old
+  version twice and go over the provider's limits.
 - Ctrl-C and SIGTERM stop the round, save what finished and exit as paused.
 - Re-running a comparison gives the same answer. You can't get a lucky pass by
   pressing the button again.

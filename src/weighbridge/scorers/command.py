@@ -19,9 +19,12 @@ def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup)
                 "result": result.model_dump(exclude={"error", "usage"}),
             }
         )
-        done = processes.run(
-            settings.command, cwd=root, stdin=request, timeout=settings.timeout_seconds
-        )
+        try:
+            done = processes.run(
+                settings.command, cwd=root, stdin=request, timeout=settings.timeout_seconds
+            )
+        except OSError as error:
+            raise ConfigError(f"can't start the scorer: {error}") from error
         if done.timed_out:
             raise ScorerUnavailable(f"the scorer took over {settings.timeout_seconds:g}s")
         if done.code:

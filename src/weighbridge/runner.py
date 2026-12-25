@@ -336,7 +336,7 @@ class Comparison:
                     stdin=build_request(case.id, case.input, number, folder),
                     timeout=version.agent.timeout_seconds,
                 )
-            except FileNotFoundError as error:
+            except OSError as error:
                 raise ConfigError(f"can't start {version.label}: {error}") from error
             files = read_expected_files(case.expect, workdir)
         if done.timed_out:
