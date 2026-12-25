@@ -399,19 +399,17 @@ def _person() -> str:
 def _github_report(args: argparse.Namespace) -> int:
     from .github import publish
 
-    return publish(args.report)
+    return publish(args.report, Path(os.path.relpath(args.project)).as_posix())
 
 
 def _github_decision(args: argparse.Namespace) -> int:
     from .github import handle_comment
 
-    project = args.project.resolve()
-    allow_author = (
-        load_config(project).github.allow_author_decision
-        if (project / CONFIG_NAME).exists()
-        else False
-    )
-    print(handle_comment(allow_author=allow_author))
+    def allow_author(project: str) -> bool:
+        folder = args.project / project
+        return (folder / CONFIG_NAME).exists() and load_config(folder).github.allow_author_decision
+
+    print(handle_comment(allow_author))
     return 0
 
 

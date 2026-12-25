@@ -199,15 +199,27 @@ def skipped_report(
     grading_edited: bool = False,
     unwatched: Sequence[str] = (),
 ) -> Report:
-    """A report for when there is nothing to compare."""
+    """A report for when there is nothing to compare.
+
+    A first version passes if all its cases do. Otherwise a person looks at what failed:
+    the old version may only be missing because the agent moved to another folder.
+    """
     tried = tried or Tried()
+    failing = failed_cases(suite, tried)
+    reason = paused.reason if paused else SKIPPED[verdict]
+    if verdict == "first" and failing:
+        verdict = "review"
+        reason = (
+            "There is no old version to compare with,"
+            f" and {len(failing)} of {len(suite.cases)} cases failed"
+        )
     runs: Collected = {
         case_id: {"baseline": [], "candidate": [item]} for case_id, item in tried.runs.items()
     }
     report = Report(
         id=comparison_id(baseline, candidate, suite, runs),
         verdict=verdict,
-        reason=paused.reason if paused else SKIPPED[verdict],
+        reason=reason,
         baseline=_totals(baseline, "baseline", runs),
         candidate=_totals(candidate, "candidate", runs),
         candidate_commit=candidate.commit,
@@ -216,7 +228,7 @@ def skipped_report(
         max_rounds=suite.config.limits.max_rounds,
         max_drop=suite.config.limits.max_drop,
         resume_at=paused.resume_at if paused else None,
-        failing=failed_cases(suite, tried),
+        failing=failing,
         grading_edited=grading_edited,
         unwatched=list(unwatched),
         fresh_runs=tried.fresh_runs,

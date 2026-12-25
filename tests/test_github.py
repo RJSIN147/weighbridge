@@ -6,10 +6,11 @@ from urllib.parse import urlparse
 import pytest
 
 from weighbridge.evidence import Report, SideTotals
-from weighbridge.github import CONTEXT, MARKER, handle_comment, publish
+from weighbridge.github import handle_comment, marker, publish
 
 HEAD = "1a2b3c4d5e6f70819203a4b5c6d7e8f901234567"
 BASE = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
+ID = "abcdef0123"
 
 
 class FakeGitHub:
@@ -30,8 +31,11 @@ class FakeGitHub:
             self.statuses.insert(0, {**body, "sha": path.rsplit("/", 1)[1]})
             return {}
         if path.endswith("/status"):
-            sha = path.split("/")[-2]
-            return {"statuses": [s for s in self.statuses if s["sha"] == sha]}
+            sha, latest = path.split("/")[-2], {}
+            for status in self.statuses:
+                if status["sha"] == sha:
+                    latest.setdefault(status["context"], status)
+            return {"statuses": list(latest.values())}
         if path.startswith("/issues/comments/"):
             comment = next(c for c in self.comments if c["id"] == int(path.rsplit("/", 1)[1]))
             comment["body"] = body["body"]
@@ -78,26 +82,26 @@ def github(monkeypatch, tmp_path):
     server.shutdown()
 
 
-def report(verdict="review", reason="The runs don't settle it either way"):
+def report(verdict="review", reason="The runs don't settle it either way", id=ID):
     side = SideTotals(
         label=BASE[:7], runs=30, score=0.9, crashes=0, tokens=0, cost_usd=0, seconds=1
     )
     return Report(
-        id="abc", verdict=verdict, reason=reason, baseline=side, candidate=side, cases=10,
+        id=id, verdict=verdict, reason=reason, baseline=side, candidate=side, cases=10,
         rounds=3, max_rounds=3, max_drop=0.1, change=-0.05, low=-0.12, high=0.02,
     )  # fmt: skip
 
 
-def publish_data(github, data):
+def publish_data(github, data, project="."):
     head, base = {"sha": HEAD, "ref": "kinder"}, {"sha": BASE, "ref": "main"}
     github.event({"pull_request": {"number": 7, "head": head, "base": base}})
     path = github.folder / "report.json"
     path.write_text(json.dumps(data))
-    return publish(path)
+    return publish(path, project)
 
 
-def publish_report(github, **kwargs):
-    return publish_data(github, report(**kwargs).model_dump())
+def publish_report(github, project=".", **kwargs):
+    return publish_data(github, report(**kwargs).model_dump(), project)
 
 
 def comment(github, body, person="maria", kind="User"):
@@ -111,14 +115,14 @@ def comment(github, body, person="maria", kind="User"):
             },
         }
     )
-    return handle_comment(allow_author=False)
+    return handle_comment(lambda project: project == "agents/mine")
 
 
 def test_publishing_twice_updates_one_comment(github):
     publish_report(github)
     publish_report(github, verdict="pass", reason="Fine")
     assert len(github.comments) == 1
-    assert github.comments[0]["body"].startswith(MARKER)
+    assert github.comments[0]["body"].startswith(marker("."))
     assert "✅ Pass" in github.comments[0]["body"]
     assert [s["state"] for s in github.statuses] == ["success", "pending"]
 
@@ -145,27 +149,27 @@ def test_a_problem_is_explained_on_the_pull_request(github):
 
 def test_a_missing_report_is_an_error_not_a_pass(github):
     github.event({"pull_request": {"number": 7, "head": {"sha": HEAD}}})
-    assert publish(github.folder / "nothing.json") == 2
+    assert publish(github.folder / "nothing.json", ".") == 2
     assert github.statuses[0]["state"] == "error"
 
 
 def test_someone_pasting_the_marker_is_not_mistaken_for_the_report(github):
-    github.comments.append({"id": 1, "user": {"type": "User"}, "body": f"{MARKER} hi"})
+    github.comments.append({"id": 1, "user": {"type": "User"}, "body": f"{marker('.')} hi"})
     publish_report(github)
-    assert github.comments[0]["body"] == f"{MARKER} hi"
+    assert github.comments[0]["body"] == f"{marker('.')} hi"
     assert len(github.comments) == 2
 
 
 @pytest.mark.parametrize(("word", "state"), [("approve", "success"), ("reject", "failure")])
 def test_a_person_decides(github, word, state):
     publish_report(github)
-    outcome = comment(github, f"Looked at it.\n/weighbridge {word} 1a2b3c4 wording only")
-    assert outcome.endswith("by maria: wording only")
+    outcome = comment(github, f"Looked at it.\n/weighbridge {word} {ID} wording only")
+    assert outcome.endswith(f"by maria ({ID}): wording only")
     assert github.statuses[0]["state"] == state
     assert github.statuses[0]["sha"] == HEAD
-    assert github.statuses[0]["context"] == CONTEXT
+    assert github.statuses[0]["context"] == "weighbridge"
     body = github.comments[0]["body"]
-    assert body.startswith(MARKER) and " by maria ([why](https://" in body
+    assert body.startswith(marker(".")) and " by maria ([why](https://" in body
     assert "Needs a person" not in body and "### Decide" not in body
     assert "| Score |" in body and "For commit `1a2b3c4`" in body
 
@@ -173,12 +177,19 @@ def test_a_person_decides(github, word, state):
 @pytest.mark.parametrize(
     ("body", "person", "why"),
     [
-        ("/weighbridge approve 1a2b3c4 ok", "stranger", "doesn't have write access"),
-        ("/weighbridge approve 1a2b3c4 ok", "author", "Authors can't decide"),
-        ("/weighbridge approve 9999999 ok", "maria", "isn't the latest commit"),
-        ("/weighbridge approve 1a2b3c4", "maria", "include the commit and a reason"),
-        ("/weighbridge approve looks good", "maria", "include the commit and a reason"),
+        (f"/weighbridge approve {ID} ok", "stranger", "doesn't have write access"),
+        (f"/weighbridge approve {ID} ok", "author", "Authors can't decide"),
+        ("/weighbridge approve 9999999999 ok", "maria", f"The latest is `{ID}`"),
+        ("/weighbridge approve 1a2b3c4 ok", "maria", f"`/weighbridge approve {ID} why`"),
+        (f"/weighbridge approve {ID}", "maria", "include the comparison's id and your reason"),
+        ("/weighbridge approve looks good", "maria", "include the comparison's id"),
         ("please approve", "maria", "No /weighbridge command"),
+        # Copied from the report without filling it in.
+        (f"/weighbridge approve {ID} your reason", "maria", "include the comparison's id and your"),
+        # Showing how it works isn't deciding.
+        (f"Like this:\n```\n/weighbridge approve {ID} ok\n```\nBut don't.", "maria", "No /weigh"),
+        (f"~~~text\r\n/weighbridge approve {ID} ok", "maria", "No /weighbridge command"),
+        (f"> /weighbridge approve {ID} ok", "maria", "No /weighbridge command"),
     ],
 )
 def test_bad_decisions_change_nothing(github, body, person, why):
@@ -190,19 +201,77 @@ def test_bad_decisions_change_nothing(github, body, person, why):
 def test_a_block_or_a_pause_cannot_be_approved(github):
     for verdict in ("block", "paused"):
         publish_report(github, verdict=verdict, reason="Worse")
-        assert "isn't waiting" in comment(github, "/weighbridge approve 1a2b3c4 ok")
+        assert "is waiting for a decision" in comment(github, f"/weighbridge approve {ID} ok")
         assert github.statuses[0]["state"] != "success"
 
 
 def test_a_new_commit_needs_a_new_decision(github):
     publish_report(github)
     github.head = "f" * 40
-    assert "isn't the latest" in comment(github, "/weighbridge approve 1a2b3c4 ok")
-    assert "isn't waiting" in comment(github, "/weighbridge approve fffffff ok")
+    refused = comment(github, f"/weighbridge approve {ID} ok")
+    assert refused == "Nothing on the latest commit, `fffffff`, is waiting for a decision."
+    assert {status["state"] for status in github.statuses} == {"pending"}
+
+
+def test_a_command_can_follow_a_code_block(github):
+    publish_report(github)
+    comment(github, f"```\nsome output\n```\n/weighbridge approve {ID} it's only wording")
+    assert github.statuses[0]["state"] == "success"
+
+
+def test_running_the_job_again_keeps_a_decision_until_the_evidence_changes(github):
+    publish_report(github)
+    comment(github, f"/weighbridge reject {ID} it skips the date check")
+    assert publish_report(github) == 0
+    assert github.statuses[0]["state"] == "failure"
+    assert "Rejected by maria" in github.comments[0]["body"]
+
+    publish_report(github, id="0123456789")
+    assert github.statuses[0]["state"] == "pending"
+    assert "Needs a person" in github.comments[0]["body"]
+
+
+def test_an_old_commits_job_does_not_replace_the_latest_report(github):
+    github.head = "f" * 40
+    publish_report(github, verdict="pass", reason="Fine")
+    assert github.comments == []
+    assert (github.statuses[0]["sha"], github.statuses[0]["state"]) == (HEAD, "success")
+
+
+def test_two_agents_in_one_repository_cannot_hide_each_other(github):
+    publish_report(github, project="agents/a", verdict="block", reason="Worse")
+    publish_report(github, project="agents/b", verdict="unchanged", reason="The same")
+    assert [(s["context"], s["state"]) for s in github.statuses] == [
+        ("weighbridge (agents/b)", "success"),
+        ("weighbridge (agents/a)", "failure"),
+    ]
+    assert len(github.comments) == 2
+    assert "## ⛔ Block in `agents/a`" in github.comments[0]["body"]
+
+
+def test_a_decision_is_about_one_agent_only(github):
+    publish_report(github, project="agents/theirs")
+    publish_report(github, project="agents/mine", id="0123456789")
+    # Only this project lets authors decide on their own changes.
+    assert "Authors can't" in comment(github, f"/weighbridge approve {ID} ok", "author")
+    comment(github, "/weighbridge approve 0123456789 ok", "author")
+    latest = {}
+    for status in github.statuses:
+        latest.setdefault(status["context"], status["state"])
+    assert latest == {
+        "weighbridge (agents/mine)": "success",
+        "weighbridge (agents/theirs)": "pending",
+    }
+
+
+def test_a_report_that_is_too_long_still_arrives(github):
+    publish_data(github, {"problem": "x"})
+    publish_report(github, reason="much " * 20_000)
+    assert len(github.comments[0]["body"]) < 65_536
+    assert "too long for a comment" in github.comments[0]["body"]
 
 
 def test_bots_are_ignored(github):
     publish_report(github)
-    assert "Not a comment by a person" in comment(
-        github, "/weighbridge approve 1a2b3c4 x", kind="Bot"
-    )
+    command = f"/weighbridge approve {ID} x"
+    assert "Not a comment by a person" in comment(github, command, kind="Bot")

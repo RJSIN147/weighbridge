@@ -16,5 +16,3 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./decide
-        with:
-          project: examples/practice_agent

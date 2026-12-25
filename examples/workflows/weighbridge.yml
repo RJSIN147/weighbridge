@@ -1,7 +1,11 @@
 # Compares the agent on every pull request. Make the `weighbridge` status a
 # required check in the branch settings to hold merges until it passes.
 name: Weighbridge
-on: pull_request
+on:
+  pull_request:
+    # Only the branch you protect. A status belongs to a commit, so a comparison
+    # with some other branch would count for this one too.
+    branches: [main]
 
 permissions:
   contents: read

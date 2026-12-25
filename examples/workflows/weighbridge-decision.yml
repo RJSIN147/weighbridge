@@ -1,4 +1,4 @@
-# Handles `/weighbridge approve <commit> <reason>` comments. GitHub always runs
+# Handles `/weighbridge approve <comparison> <reason>` comments. GitHub always runs
 # this from the default branch, so a pull request can't change it.
 name: Weighbridge decision
 on:

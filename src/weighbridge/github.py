@@ -7,6 +7,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,14 @@ from .config import ConfigError
 from .evidence import Report
 from .report import DECIDE_END, DECIDE_START, code_block, render
 
-MARKER = "<!-- weighbridge -->"
 CONTEXT = "weighbridge"
 NEEDS_PERSON = "Needs a person"
-COMMAND = re.compile(
-    r"^/weighbridge\s+(approve|reject)\b[ \t]*([0-9a-f]{7,40})?\b[ \t]*(.*)$", re.M
-)
+WAITING = re.compile(rf"{NEEDS_PERSON} \(([0-9a-f]{{10}})\)")
+DECIDED = re.compile(r"(?:Approved|Rejected) by \S+ \(([0-9a-f]{10})\)")
+COMMAND = re.compile(r"^/weighbridge\s+(approve|reject)\b[ \t]*([0-9a-f]{10})?\b[ \t]*(.*)$", re.M)
+CODE_BLOCK = re.compile(r"^ {0,3}(`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^ {0,3}\1|\Z)", re.M | re.S)
+PLACEHOLDER = "your reason"
+MAX_COMMENT = 65_000  # GitHub refuses comments over 65,536 characters
 STATES = {
     "pass": "success",
     "unchanged": "success",
@@ -65,35 +68,54 @@ class GitHub:
         except OSError as error:
             raise ConfigError(f"can't reach GitHub: {error}") from error
 
-    def find_report_comment(self, number: int) -> dict[str, Any] | None:
+    def find_report_comment(self, number: int, project: str) -> dict[str, Any] | None:
         page = 1
         while True:
             comments = self.call("GET", f"/issues/{number}/comments?per_page=100&page={page}")
             for comment in comments:
                 # Anyone can paste the marker, so only a bot's comment counts.
-                if comment["body"].startswith(MARKER) and comment["user"]["type"] == "Bot":
+                if comment["body"].startswith(marker(project)) and comment["user"]["type"] == "Bot":
                     return dict(comment)
             if len(comments) < 100:
                 return None
             page += 1
 
-    def put_report_comment(self, number: int, text: str, commit: str) -> None:
-        body = f"{MARKER}\n{text}\n<sub>For commit `{commit[:7]}`</sub>"
-        existing = self.find_report_comment(number)
+    def put_report_comment(self, number: int, project: str, text: str, commit: str) -> None:
+        if len(text) > MAX_COMMENT:
+            text = text[:MAX_COMMENT] + "\n\nThis was too long for a comment. See the job summary."
+        body = f"{marker(project)}\n{text}\n<sub>For commit `{commit[:7]}`</sub>"
+        existing = self.find_report_comment(number, project)
         if existing:
             self.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
         else:
             self.call("POST", f"/issues/{number}/comments", {"body": body})
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            with open(summary, "a") as file:
-                file.write(text)
 
-    def set_status(self, commit: str, state: str, description: str) -> None:
+    def latest_commit(self, number: int) -> str:
+        return str(self.call("GET", f"/pulls/{number}")["head"]["sha"])
+
+    def statuses(self, commit: str) -> dict[str, tuple[str, str]]:
+        """The state and description of each of the gate's own statuses on a commit."""
+        found = self.call("GET", f"/commits/{commit}/status?per_page=100")["statuses"]
+        return {
+            status["context"]: (status["state"], status["description"] or "")
+            for status in found
+            if status["context"].split(" ")[0] == CONTEXT
+        }
+
+    def set_status(self, commit: str, project: str, state: str, description: str) -> None:
         if len(description) > 140:
             description = description[:139] + "…"
-        body = {"state": state, "context": CONTEXT, "description": description}
+        body = {"state": state, "context": context(project), "description": description}
         self.call("POST", f"/statuses/{commit}", body)
+
+
+def context(project: str) -> str:
+    """Every agent in a repository has its own status and comment, so none can hide another's."""
+    return CONTEXT if project == "." else f"{CONTEXT} ({project})"
+
+
+def marker(project: str) -> str:
+    return f"<!-- {context(project)} -->"
 
 
 def _event() -> dict[str, Any]:
@@ -103,7 +125,7 @@ def _event() -> dict[str, Any]:
     return dict(json.loads(Path(path).read_text()))
 
 
-def publish(path: Path) -> int:
+def publish(path: Path, project: str) -> int:
     """Update one comment on the pull request and set the commit's status.
 
     Returns the exit code for the job. Review and paused hold the merge through
@@ -113,39 +135,59 @@ def publish(path: Path) -> int:
     if not pull:
         raise ConfigError("this needs a pull_request event")
     github = GitHub.from_env()
-    commit = pull["head"]["sha"]
+    number, commit = pull["number"], pull["head"]["sha"]
+    # An older commit's job can be run again. Its status still counts, but the
+    # comment is about the latest commit.
+    latest = github.latest_commit(number) == commit
     data = json.loads(path.read_text()) if path.exists() else {"problem": "See the job log."}
+
+    def show(text: str) -> None:
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a") as file:
+                file.write(text)
+        if latest:
+            github.put_report_comment(number, project, text, commit)
+
     if "problem" in data:
-        text = f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n"
-        github.put_report_comment(pull["number"], text, commit)
-        github.set_status(commit, "error", "Couldn't compare the versions")
+        show(f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n")
+        github.set_status(commit, project, "error", "Couldn't compare the versions")
         return 2
 
     report = Report.model_validate(data)
-    short = commit[:7]
+    if report.verdict == "review":
+        _, description = github.statuses(commit).get(context(project), ("", ""))
+        decided = DECIDED.match(description)
+        if decided and decided[1] == report.id:
+            print("A person already decided on this comparison, and the evidence is the same.")
+            return 0
     if report.baseline.label == pull["base"]["sha"][:7]:
         report.baseline.label = f"{pull['base']['ref']} ({report.baseline.label})"
-    report.candidate.label = f"{pull['head']['ref']} ({short})"
+    report.candidate.label = f"{pull['head']['ref']} ({commit[:7]})"
     examples = "\n".join(
-        f"/weighbridge {word} {short} your reason" for word in ("approve", "reject")
+        f"/weighbridge {word} {report.id} {PLACEHOLDER}" for word in ("approve", "reject")
     )
     how = f"Someone with write access can comment:\n\n```\n{examples}\n```"
-    github.put_report_comment(pull["number"], render(report, how_to_decide=how), commit)
-    prefix = {"review": f"{NEEDS_PERSON}: ", "paused": "Paused: "}.get(report.verdict, "")
-    github.set_status(commit, STATES[report.verdict], prefix + report.reason)
+    show(render(report, how_to_decide=how, project=project))
+    prefix = {"review": f"{NEEDS_PERSON} ({report.id}): ", "paused": "Paused: "}
+    description = prefix.get(report.verdict, "") + report.reason
+    github.set_status(commit, project, STATES[report.verdict], description)
     return 1 if report.verdict == "block" else 0
 
 
-def handle_comment(*, allow_author: bool) -> str:
-    """Act on `/weighbridge approve|reject <commit> <reason>`. Returns what happened."""
+def handle_comment(allow_author: Callable[[str], bool]) -> str:
+    """Act on `/weighbridge approve|reject <comparison> <reason>`. Returns what happened.
+
+    `allow_author` says whether a project lets authors decide on their own pull requests.
+    """
     event = _event()
     comment, issue = event.get("comment"), event.get("issue", {})
     if not comment or "pull_request" not in issue or comment["user"]["type"] == "Bot":
         return "Not a comment by a person on a pull request"
-    found = COMMAND.search(comment["body"])
+    # Someone who shows how to approve, in a code block, isn't approving.
+    found = COMMAND.search(CODE_BLOCK.sub("", comment["body"].replace("\r\n", "\n")))
     if not found:
         return "No /weighbridge command in the comment"
-    word, commit, reason = found[1], found[2], found[3].strip()
+    word, comparison, reason = found[1], found[2], found[3].strip()
     person, number = comment["user"]["login"], issue["number"]
     github = GitHub.from_env()
 
@@ -157,30 +199,33 @@ def handle_comment(*, allow_author: bool) -> str:
     if access not in ("admin", "write"):
         # No reply, so strangers can't make the bot post.
         return f"{person} doesn't have write access"
-    if not commit or not reason:
-        return refuse(f"Please include the commit and a reason: `/weighbridge {word} 1a2b3c4 why`.")
     pull = github.call("GET", f"/pulls/{number}")
     head = pull["head"]["sha"]
-    if not head.startswith(commit):
-        return refuse(f"That isn't the latest commit. The latest is `{head[:7]}`.")
-    if pull["user"]["login"] == person and not allow_author:
+    waiting = {
+        match[1]: name
+        for name, (state, text) in github.statuses(head).items()
+        if state == "pending" and (match := WAITING.match(text))
+    }
+    if not waiting:
+        return refuse(f"Nothing on the latest commit, `{head[:7]}`, is waiting for a decision.")
+    if not comparison or reason in ("", PLACEHOLDER):
+        example = f"/weighbridge {word} {next(iter(waiting))} why"
+        return refuse(f"Please include the comparison's id and your reason: `{example}`.")
+    if comparison not in waiting:
+        ids = " or ".join(f"`{id}`" for id in waiting)
+        return refuse(f"`{comparison}` isn't waiting for a decision. The latest is {ids}.")
+    name = waiting[comparison]
+    project = "." if name == CONTEXT else name.removeprefix(f"{CONTEXT} (").removesuffix(")")
+    if pull["user"]["login"] == person and not allow_author(project):
         return refuse(
             "Authors can't decide on their own pull request."
             " A project can allow it with `github: {allow_author_decision: true}`."
         )
-    statuses = github.call("GET", f"/commits/{head}/status?per_page=100")["statuses"]
-    current = next((s for s in statuses if s["context"] == CONTEXT), None)
-    if (
-        not current
-        or current["state"] != "pending"
-        or not (current["description"] or "").startswith(NEEDS_PERSON)
-    ):
-        return refuse("This commit isn't waiting for a person to decide.")
 
     approved = word == "approve"
-    outcome = f"{'Approved' if approved else 'Rejected'} by {person}: {reason}"
-    github.set_status(head, "success" if approved else "failure", outcome)
-    existing = github.find_report_comment(number)
+    outcome = f"{'Approved' if approved else 'Rejected'} by {person} ({comparison}): {reason}"
+    github.set_status(head, project, "success" if approved else "failure", outcome)
+    existing = github.find_report_comment(number, project)
     if existing:
         body = _decided(existing["body"], approved, person, comment["html_url"])
         github.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})

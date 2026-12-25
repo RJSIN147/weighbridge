@@ -28,9 +28,11 @@ def render(
     *,
     decision: PersonDecision | None = None,
     how_to_decide: str = "",
+    project: str = ".",
 ) -> str:
     """The report as Markdown. Agent output is untrusted, so it only appears in code."""
-    lines = [f"## {HEADLINES[report.verdict]}", ""]
+    where = f" in {_code(project)}" if project != "." else ""
+    lines = [f"## {HEADLINES[report.verdict]}{where}", ""]
     if decision:
         word = "Approved" if decision.approved else "Rejected"
         lines += [f"**{word} by {_plain(decision.person)}:** {_plain(decision.reason)}", ""]
@@ -47,8 +49,11 @@ def render(
     if report.hopeless:
         names = _names(report.hopeless)
         lines += [f"Neither version ever passes {names}. Check that the case is right.", ""]
-    if report.verdict == "first":
-        lines += _tried(report.failing, report.cases)
+    if report.failing or report.verdict == "first":
+        lines += _tried(report.failing[:MAX_CASES_SHOWN], len(report.failing), report.cases)
+        if len(report.failing) > MAX_CASES_SHOWN:
+            others = [case.id for case in report.failing[MAX_CASES_SHOWN:]]
+            lines += [f"Also failed: {_names(others)}", ""]
     if report.tools:
         lines += _tools(report)
     if report.verdict == "review" and decision is None and how_to_decide:
@@ -59,7 +64,7 @@ def render(
 
 def render_try(failing: list[FailedCase], total: int, never_called: list[str]) -> str:
     """What one run per case showed."""
-    lines = _tried(failing, total)
+    lines = _tried(failing, len(failing), total)
     if never_called:
         lines += [
             f"No run called {_names(never_called)}, which your rules mention. That's fine for"
@@ -131,10 +136,10 @@ def _names(items: list[str]) -> str:
     return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
 
 
-def _tried(failing: list[FailedCase], total: int) -> list[str]:
-    """One run per case, listing the ones that failed."""
-    lines = [f"**{total - len(failing)} of {_count(total, 'case')} passed**, in one run each.", ""]
-    for case in failing:
+def _tried(shown: list[FailedCase], failed: int, total: int) -> list[str]:
+    """One run per case, with the ones that failed."""
+    lines = [f"**{total - failed} of {_count(total, 'case')} passed**, in one run each.", ""]
+    for case in shown:
         lines += _details(f"<code>{case.id}</code>", case.input, {"What it did": case.run})
     return lines
 

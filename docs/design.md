@@ -43,8 +43,10 @@ flowchart LR
 A round is one run of every case by both versions. The two versions take turns
 within a round, so a slow or flaky period at the provider hits both equally.
 
-If there is no old version yet, the new one runs once on every case. That shows
-which cases fail, and the next change starts with those runs already done.
+If there is no old version yet, the new one runs once on every case. If they all
+pass, it passes. Otherwise a person looks at the failures, since the old version may
+only be missing because the agent moved to another folder. The next change starts
+with those runs already done.
 
 ## Talking to an agent
 
@@ -227,12 +229,14 @@ runs side by side, changes in tool use, and changes in cost and time.
 On GitHub the `weighbridge` status stays pending until someone comments:
 
 ```
-/weighbridge approve 1a2b3c4 The two failures are wording only
-/weighbridge reject 1a2b3c4 It skips the date check
+/weighbridge approve 5927cdef52 The two failures are wording only
+/weighbridge reject 5927cdef52 It skips the date check
 ```
 
-- The commit is part of the command and the status belongs to that commit, so a
-  new push needs a new decision.
+- The id stands for one comparison, with exactly the runs in the report. A new push
+  needs a new decision. Running the job again doesn't, unless the runs changed.
+- Commands in a code block or a quote don't count, and neither does an example that
+  was copied without giving a reason.
 - Only people with write access can decide. Authors can't decide on their own
   pull request unless the project allows it.
 - Only a review can be approved. A block means the change needs fixing, or the
@@ -246,9 +250,14 @@ edits them. Only the `agent` section, which says how to start the agent, comes
 from the new version. To change the cases, merge that first, or compare locally
 with `--grade-with candidate`.
 
+Every agent in a repository has its own status and its own comment. They used to
+share one, so an agent that passed could hide another that was blocked.
+
 Agent output is untrusted text. In pull request comments it is put in code
-blocks, shortened, and stripped of anything matching a secret in the
-environment. Pull requests from forks don't get secrets, so they aren't run.
+blocks, shortened, and stripped of secrets that are in the environment. An agent
+that encodes a secret first would get past that. In the job's log, its output can't
+give commands to GitHub. Pull requests from forks don't get secrets, so they aren't
+run.
 
 The gate doesn't sandbox the agent. Tools with side effects should be pointed
 at fakes, which is also the only way to check the end result.
@@ -273,7 +282,9 @@ at fakes, which is also the only way to check the end result.
 - The new version's code runs on the same machine as the gate, so a teammate
   who wants to cheat could edit the saved runs. The token that sets the status
   is kept from agents, but the gate is a guard against mistakes, not attacks.
-- Running the workflow again on a commit that was approved asks again.
+- A status belongs to a commit, not to a pull request. A comparison of the same
+  commit with another branch would count for both, so the workflow should only run
+  for the branch you protect.
 - The verdict is about your cases. If they don't represent real use, a pass means
   little.
 - A noisy LLM judge hides part of a drop. If it gets one run in ten wrong either way,

@@ -2,6 +2,7 @@
 name: Weighbridge
 on:
   pull_request:
+    branches: [main]
     paths: ["examples/practice_agent/**"]
 
 permissions:

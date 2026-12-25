@@ -31,17 +31,29 @@ def test_an_unchanged_agent_costs_nothing(project):
     assert project.calls("old") == project.calls("new") == []
 
 
-def test_a_first_version_runs_once_to_show_what_fails(project, capsys):
+def test_a_first_version_runs_every_case_once(project, capsys):
     for path in (project.root / "old").iterdir():
         path.unlink()
-    project.behave("new", cases={"case-3": {"rate": 0}})
     code, report = project.compare()
-    assert (code, report["verdict"]) == (0, "first")
-    assert [case["id"] for case in report["failing"]] == ["case-3"]
+    assert (code, report["verdict"], report["failing"]) == (0, "first", [])
     text = capsys.readouterr().out
-    assert "first version" in text and "11 of 12 cases passed" in text
+    assert "first version" in text and "12 of 12 cases passed" in text
     assert text.rstrip().endswith("12 cases, 12 runs")
     assert len(project.calls("new")) == 12
+
+
+def test_a_first_version_that_fails_cases_needs_a_person(project, capsys):
+    """Otherwise moving the agent to another folder would skip the comparison."""
+    for path in (project.root / "old").iterdir():
+        path.unlink()
+    project.behave("new", cases={f"case-{i}": {"rate": 0} for i in range(7)})
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (3, "review")
+    text = capsys.readouterr().out
+    assert "no old version to compare with, and 7 of 12 cases failed" in text
+    assert "case-0" in text and "Also failed: `case-5` and `case-6`" in text
+    assert project.run("approve", report["id"], "--reason", "known gaps") == 0
+    assert project.compare()[0] == 0
 
 
 def test_a_first_version_that_never_works_is_a_problem(project, capsys):
