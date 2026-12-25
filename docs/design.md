@@ -48,6 +48,21 @@ pass, it passes. Otherwise a person looks at the failures, since the old version
 only be missing because the agent moved to another folder. The next change starts
 with those runs already done.
 
+## Versions
+
+A version is a git ref or a folder. A ref is checked out into `.weighbridge/versions`, so
+your working copy stays as it is. Two versions are the same agent if their files, their
+commands and the variables in `agent.env` are. This decides whether there is anything to
+compare, and which saved runs still count, so the gate has to know exactly which files ran:
+
+- A checkout is put right before every comparison. An interrupted one used to look like
+  an old version without an agent, and then any change passed.
+- If the agent's files change while it runs, the comparison stops. Runs of the new files
+  would otherwise be saved as runs of the old ones, and count in later comparisons too.
+- A link counts for what it points to, and a submodule for its commit.
+- Files that an agent writes into its own folder have to be ignored by git, or left out
+  of `agent.paths`.
+
 ## Talking to an agent
 
 The agent is a command. It gets one JSON object on stdin and prints one JSON
@@ -287,6 +302,8 @@ at fakes, which is also the only way to check the end result.
   for the branch you protect.
 - The verdict is about your cases. If they don't represent real use, a pass means
   little.
+- Submodules are empty in the checkout of an old version, unless the `setup` command
+  fetches them.
 - A noisy LLM judge hides part of a drop. If it gets one run in ten wrong either way,
   a real drop of 10 points measures as 8. So check with code what code can check, and
   use a lower `max_drop` with a judge.

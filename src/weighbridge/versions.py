@@ -6,7 +6,9 @@ import os
 import shlex
 import shutil
 import subprocess
-from dataclasses import dataclass
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import (
@@ -16,7 +18,7 @@ from .config import (
     ConfigError,
     digest,
     files_named_in,
-    hash_tree,
+    hash_files,
     list_files,
     load_config,
 )
@@ -38,6 +40,7 @@ class Version:
     fingerprint: str
     commit: str | None = None
     has_config: bool = True
+    found_at: float = field(default_factory=time.time)
 
     @property
     def agent(self) -> AgentConfig:
@@ -66,24 +69,29 @@ def data_folder(project: Path) -> Path:
 
 
 def resolve(spec: str, project: Path, other: Version | None = None) -> Version:
-    """Find the version called `spec`: a folder if one exists, otherwise a git ref.
+    """Find the version called `spec`: a git ref, or else a folder. `./main` is always a folder.
 
     Without a config of its own, it borrows the one of the `other` version. That is
     normal for a pull request that is only now adding Weighbridge. If the agent's
     files aren't there either, the version has no agent to run.
     """
-    folder = (project / spec).resolve()
-    commit = None
-    if not folder.is_dir():
-        commit, folder = _checkout(spec, project)
+    if not spec.strip():
+        raise ConfigError("the name of a version is empty. Does it come from a variable?")
+    commit, problem = _find_commit(spec, project)
+    folder = _checkout(commit, project) if commit else (project / spec).resolve()
+    if not commit and not folder.is_dir():
+        raise ConfigError(
+            f"{spec!r} is neither a git ref nor a folder."
+            f" Say what to compare with, for example: --baseline HEAD~1\n{problem}".strip()
+        )
     if (folder / CONFIG_NAME).exists():
         config = load_config(folder)
-        return Version(spec, folder, config, _fingerprint(folder, config), commit)
+        return Version(spec, folder, config, _fingerprint(folder, config, commit), commit)
     if other is None:
         raise NoConfig(f"{spec} has no {CONFIG_NAME}")
     needed = [*other.agent.paths, *files_named_in(other.agent.command, other.root)]
     complete = all((folder / name).exists() for name in needed)
-    fingerprint = _fingerprint(folder, other.config) if complete else NO_AGENT
+    fingerprint = _fingerprint(folder, other.config, commit) if complete else NO_AGENT
     return Version(spec, folder, other.config, fingerprint, commit, has_config=False)
 
 
@@ -91,50 +99,81 @@ def unwatched_changes(old: Version, new: Version) -> list[str]:
     """Files that differ between two versions, but that `agent.paths` doesn't cover."""
     found = []
     for version in (old, new):
-        watched = [version.root / name for name in version.agent.paths]
-        skip = _grading_files(version.root, version.config)
-        found.append(
-            {
-                file.relative_to(version.root).as_posix(): hash_tree(file)
-                for file in list_files(version.root)
-                if file not in skip
-                and not any(file == path or path in file.parents for path in watched)
-            }
-        )
+        root, config = version.root, version.config
+        watched = _agent_files(root, config, version.commit)
+        skip = _grading_files(root, config).union(*watched.values())
+        others = [f for f in list_files(root, tracked_only=bool(version.commit)) if f not in skip]
+        found.append({_name(file, root): hash_files([file], root) for file in others})
     before, after = found
     return sorted(name for name in before | after if before.get(name) != after.get(name))
 
 
-def run_setup(version: Version, data: Path) -> None:
-    """Run the version's setup command once per version."""
+def check_unedited(version: Version) -> None:
+    """Fail if the agent's files changed after we found this version.
+
+    A run of the new files would be saved as one of the old files, and count for them
+    in every later comparison.
+    """
+    root, config = version.root, version.config
+    if version.commit or _fingerprint(root, config, None) == version.fingerprint:
+        return
+    files = [file for group in _agent_files(root, config, None).values() for file in group]
+    edited = [_name(f, root) for f in files if f.exists() and f.stat().st_mtime > version.found_at]
+    raise ConfigError(
+        f"the agent changed while it was running ({', '.join(edited[:5]) or 'files are gone'})."
+        " Run this again to compare the new files. If the agent writes them itself, add them to"
+        " .gitignore, or list only the agent's own files in agent.paths"
+    )
+
+
+def run_setup(version: Version) -> None:
+    """Run the version's setup command, unless it was the last one to run in this folder."""
     if not version.agent.setup:
         return
-    marker = data / "setup" / digest([version.fingerprint, str(version.root)])
-    if marker.exists():
+    # Kept in the folder that it's about, so that it's gone when the folder is.
+    marker = data_folder(version.root) / "setup-done"
+    if marker.exists() and marker.read_text() == version.fingerprint:
         return
-    done = subprocess.run(
-        shlex.split(version.agent.setup),
-        cwd=version.root,
-        env=child_env(),
-        capture_output=True,
-        text=True,
-    )
+    marker.unlink(missing_ok=True)
+    try:
+        done = subprocess.run(
+            shlex.split(version.agent.setup),
+            cwd=version.root,
+            env=child_env(),
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        raise ConfigError(f"can't run the setup command of {version.label}: {error}") from error
     if done.returncode:
-        raise ConfigError(f"setup failed for {version.label}:\n{done.stderr.strip()[-2000:]}")
-    marker.parent.mkdir(exist_ok=True)
-    marker.touch()
+        problem = (done.stderr.strip() or done.stdout.strip())[-2000:]
+        raise ConfigError(f"setup failed for {version.label}:\n{problem}")
+    marker.write_text(version.fingerprint)
 
 
-def _fingerprint(root: Path, config: Config) -> str:
+def _fingerprint(root: Path, config: Config, commit: str | None) -> str:
     """Two versions with the same fingerprint are the same agent."""
-    agent, parts = config.agent, {}
-    for name in agent.paths:
+    agent = config.agent
+    files = _agent_files(root, config, commit)
+    parts = {name: hash_files(group, root / name) for name, group in files.items()}
+    settings = {name: os.environ.get(name) for name in agent.env}
+    return digest({"files": parts, "command": agent.command, "setup": agent.setup, "env": settings})
+
+
+def _agent_files(root: Path, config: Config, commit: str | None) -> dict[str, list[Path]]:
+    """The files that make the agent, for each of its paths.
+
+    What an agent or its setup adds to a checkout isn't part of that commit.
+    """
+    skip = _grading_files(root, config)
+    found = {}
+    for name in config.agent.paths:
         path = root / name
         if not path.exists():
             raise ConfigError(f"agent path {name!r} doesn't exist in {root}")
-        parts[name] = hash_tree(path, skip=_grading_files(root, config))
-    settings = {name: os.environ.get(name) for name in agent.env}
-    return digest({"files": parts, "command": agent.command, "setup": agent.setup, "env": settings})
+        files = list_files(path, tracked_only=bool(commit))
+        found[name] = [file for file in files if file not in skip]
+    return found
 
 
 def _grading_files(root: Path, config: Config) -> set[Path]:
@@ -142,29 +181,45 @@ def _grading_files(root: Path, config: Config) -> set[Path]:
     return {root / CONFIG_NAME, *(path for name in config.cases for path in root.glob(name))}
 
 
+def _name(file: Path, root: Path) -> str:
+    return file.relative_to(root).as_posix()
+
+
+def _run_git(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    # A checkout for the gate is no reason to run the project's git hooks.
+    command = ["git", "-c", "core.hooksPath=/dev/null", *args]
+    return subprocess.run(command, cwd=cwd, env=child_env(), capture_output=True, text=True)
+
+
 def _git(*args: str, cwd: Path) -> str:
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    done = _run_git(args, cwd)
     if done.returncode:
         raise ConfigError(done.stderr.strip() or f"git {args[0]} failed")
     return done.stdout.strip()
 
 
-def _checkout(ref: str, project: Path) -> tuple[str, Path]:
-    """Check the ref out next to the project, leaving the working copy alone."""
+def _find_commit(ref: str, project: Path) -> tuple[str | None, str]:
+    """The commit that a ref stands for, or None and what git says about it."""
     if ref.startswith("-"):
-        raise ConfigError(f"{ref!r} isn't a valid git ref")
+        return None, ""
     try:
-        top = Path(_git("rev-parse", "--show-toplevel", cwd=project))
-        commit = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=project)
-    except ConfigError:
-        raise ConfigError(
-            f"{ref!r} is neither a folder nor a git ref."
-            " Say what to compare with, for example: --baseline HEAD~1"
-        ) from None
+        done = _run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], project)
+    except FileNotFoundError:
+        return None, "git isn't installed"
+    return done.stdout.strip() or None, done.stderr.strip()
+
+
+def _checkout(commit: str, project: Path) -> Path:
+    """Check a commit out inside the data folder, leaving the working copy alone."""
     target = data_folder(project) / "versions" / commit
-    if not (target / ".git").exists():
-        if target.exists():
-            shutil.rmtree(target)
-        _git("worktree", "prune", cwd=project)
-        _git("worktree", "add", "--detach", "--force", str(target), commit, cwd=project)
-    return commit, target / project.resolve().relative_to(top.resolve())
+    inside = target / _git("rev-parse", "--show-prefix", cwd=project)
+    if (target / ".git").exists():
+        # An agent may have changed its files, and an interrupted checkout lacks some. Both
+        # paths are given, so that git can't mistake the project itself for the checkout.
+        paths = [f"--git-dir={target / '.git'}", f"--work-tree={target}"]
+        if _run_git([*paths, "checkout", "--force", "--detach", commit], target).returncode == 0:
+            return inside
+    shutil.rmtree(target, ignore_errors=True)
+    # Forced twice, because git keeps the place of an interrupted checkout locked.
+    _git("worktree", "add", "--detach", "--force", "--force", str(target), commit, cwd=project)
+    return inside

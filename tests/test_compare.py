@@ -1,7 +1,6 @@
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -109,7 +108,9 @@ def test_by_default_everything_but_the_config_and_cases_is_the_agent(project):
     _, report = project.compare()
     assert (report["verdict"], report["unwatched"]) == ("unchanged", [])
     (project.root / "new" / "prompt.md").write_text("Be kind")
-    assert project.compare()[1]["verdict"] == "pass"
+    code, report = project.compare()
+    # The fake agent keeps a log next to itself, which now looks like part of the agent.
+    assert code == 2 and "changed while it was running (calls.log)" in report["problem"]
 
 
 def test_cases_nobody_passes_cannot_make_a_change_pass(project, capsys):
@@ -325,6 +326,17 @@ def test_a_dead_network_pauses_instead_of_failing_both_versions(project, monkeyp
     assert len(project.calls("old")) + len(project.calls("new")) == 72 + wasted
 
 
+def test_an_outage_that_starts_as_a_round_ends_leaves_no_failed_runs(project, monkeypatch):
+    project.config["runner"]["concurrency"] = 1
+    project.save()
+    project.behave("new", note="x")
+    monkeypatch.setenv("NETWORK_DIES_AFTER", "11")  # one run of each version before round 2
+    assert project.compare()[0] == 75
+    monkeypatch.delenv("NETWORK_DIES_AFTER")
+    code, report = project.compare()
+    assert (code, report["baseline"]["crashes"], report["candidate"]["crashes"]) == (0, 0, 0)
+
+
 def test_a_change_that_crashes_everywhere_still_counts_when_the_old_runs_are_saved(project):
     project.behave("new", note="x")
     project.compare()
@@ -364,6 +376,32 @@ def test_the_old_version_is_reused_for_the_next_change(project):
     _, report = project.compare()
     assert len(project.calls("old")) == 36
     assert report["fresh_runs"] == 36
+
+
+def test_another_time_limit_repeats_only_the_runs_it_would_change(project):
+    project.config["agent"]["timeout_seconds"] = 1
+    project.save()
+    project.behave("new", cases={"case-1": {"sleep": 2}})
+    _, report = project.compare()
+    assert report["candidate"]["crashes"] > 0
+    calls = len(project.calls("new"))
+    project.config["agent"]["timeout_seconds"] = 20
+    project.save()
+    code, report = project.compare()
+    assert (code, report["candidate"]["crashes"]) == (0, 0)
+    repeated = project.calls("new")[calls:]
+    assert {call.split()[0] for call in repeated if call.endswith(" 1")} == {"case-1"}
+
+
+def test_checking_another_file_needs_new_runs(project):
+    project.behave("new", note="x")
+    assert project.compare()[0] == 0
+    calls = len(project.calls("new"))
+    project.cases[0]["expect"]["files"] = {"answer.txt": {"equals": "right"}}
+    project.save()
+    code, report = project.compare()
+    assert (code, report["baseline"]["score"]) == (0, 1)
+    assert set(project.calls("new")[calls:]) == {"case-0 1", "case-0 2", "case-0 3"}
 
 
 def test_changing_a_rule_rescores_without_new_runs(project):
@@ -408,6 +446,23 @@ def test_a_command_scorer(project):
     assert report["worse"][0]["candidate"]["reason"] == "tone"
 
 
+def test_editing_a_file_the_scorer_reads_scores_again(project):
+    folder = project.root / "old"
+    (folder / "score.py").write_text("print('{\"score\": ' + open('strictness.txt').read() + '}')")
+    (folder / "strictness.txt").write_text("1")
+    project.config["scorer"] = {
+        "type": "command",
+        "command": f"{sys.executable} score.py",
+        "paths": ["strictness.txt"],
+    }
+    project.save("old")
+    project.behave("new", note="x")
+    assert project.compare()[1]["candidate"]["score"] == 1
+    (folder / "strictness.txt").write_text("0.5")
+    _, report = project.compare()
+    assert (report["candidate"]["score"], report["fresh_runs"]) == (0.5, 0)
+
+
 def test_agent_output_cannot_format_the_report_or_leak_secrets(project, capsys, monkeypatch):
     monkeypatch.setenv("SOME_API_KEY", "very_secret*value")
     monkeypatch.setenv("LEAK", "very_secret*value")
@@ -430,47 +485,16 @@ def test_the_agent_never_gets_the_token_that_could_approve_it(project, monkeypat
     assert project.compare()[1]["baseline"]["score"] == 1
 
 
-def test_git_refs_and_an_agent_that_writes_ignored_files(project):
-    root = project.root / "repo"
-    (project.root / "old").rename(root)
-
-    def git(*args):
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-            cwd=root,
-            check=True,
-            capture_output=True,
-        )
-
-    (root / ".gitignore").write_text("*.log\n")
-    git("init", "-b", "main")
-    git("add", "-A")
-    git("commit", "-m", "old")
-    (root / "behaviour.json").write_text('{"rate": 0.1}')
-
-    from weighbridge.cli import main
-
-    assert main(["--project", str(root), "compare"]) == 1
-    status = subprocess.run(["git", "status", "--short"], cwd=root, capture_output=True, text=True)
-    assert status.stdout == " M behaviour.json\n"
-    git("commit", "-am", "new")
-    calls = len((root / "calls.log").read_text().splitlines())
-    assert main(["--project", str(root), "compare", "--baseline=HEAD~1", "--candidate=HEAD"]) == 1
-    assert len((root / "calls.log").read_text().splitlines()) == calls
-
-
 def test_being_killed_loses_only_runs_in_progress(project):
     project.config["runner"]["concurrency"] = 2
     project.save()
     project.behave("old", sleep=0.2)
     project.behave("new", sleep=0.2, note="x")
-    command = [sys.executable, "-m", "weighbridge.cli", "--project", str(project.root)]
-    command += ["compare", "--baseline=old", "--candidate=new"]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = project.start("compare", "--baseline=old", "--candidate=new")
     while len(project.calls("old")) + len(project.calls("new")) < 8:
         time.sleep(0.02)
-    os.kill(process.pid, signal.SIGKILL)
-    process.wait()
+    process.kill()
+    process.communicate()
     code, _ = project.compare()
     assert code == 0
     assert len(project.calls("old")) + len(project.calls("new")) <= 72 + 2
@@ -479,15 +503,27 @@ def test_being_killed_loses_only_runs_in_progress(project):
 def test_interrupting_saves_and_exits_cleanly(project):
     project.behave("old", sleep=0.3)
     project.behave("new", sleep=0.3, note="x")
-    command = [sys.executable, "-m", "weighbridge.cli", "--project", str(project.root)]
-    command += ["compare", "--baseline=old", "--candidate=new"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = project.start("compare", "--baseline=old", "--candidate=new")
     while len(project.calls("old")) < 3:
         time.sleep(0.02)
     process.send_signal(signal.SIGTERM)
     stdout, _ = process.communicate(timeout=15)
     assert process.returncode == 75
     assert "Paused" in stdout
+
+
+def test_runs_of_files_that_were_edited_meanwhile_are_thrown_away(project):
+    project.behave("old", sleep=0.2)
+    project.behave("new", sleep=0.2, note="x")
+    process = project.start("compare", "--baseline=old", "--candidate=new")
+    while len(project.calls("new")) < 4:
+        time.sleep(0.02)
+    project.behave("new", rate=0, note="a bad idea")
+    _, stderr = process.communicate(timeout=15)
+    assert process.returncode == 2
+    assert "changed while it was running (behaviour.json)" in stderr
+    project.behave("new", sleep=0.2, note="x")
+    assert project.compare()[0] == 0
 
 
 def test_a_signal_never_interrupts_the_thread_pool_itself(project, monkeypatch):

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
+from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -24,6 +26,7 @@ from pydantic import (
 
 from .decide import Limits
 from .matching import condition_problems, missing_dollars
+from .process import child_env
 
 CONFIG_NAME = "weighbridge.yaml"
 YAML_TAG = "tag:yaml.org,2002:"
@@ -165,6 +168,8 @@ class AgentConfig(Strict):
 class CommandScorer(Strict):
     type: Literal["command"]
     command: Command
+    # Other files it reads, so that editing them scores the runs again.
+    paths: list[str] = Field(default_factory=list)
     timeout_seconds: float = Field(default=60, gt=0)
 
 
@@ -264,19 +269,26 @@ class Suite(BaseModel):
 
     def scoring_hash(self, case: Case) -> str:
         """Changes when anything that affects this case's score changes."""
-        scorer = self.config.scorer.model_dump() if self.config.scorer else None
-        if isinstance(self.config.scorer, CommandScorer):
-            # Editing the scorer's script has to rescore the runs.
-            scripts = files_named_in(self.config.scorer.command, self.root)
-            files = {name: hash_tree(path) for name, path in scripts.items()}
-            scorer = {**(scorer or {}), "files": files}
         return digest(
             {
                 "case": case.model_dump(by_alias=True, exclude={"note"}),
                 "rules": [rule.model_dump(by_alias=True) for rule in self.config.rules],
-                "scorer": scorer,
+                "scorer": self._scorer,
             }
         )
+
+    @cached_property
+    def _scorer(self) -> dict[str, Any] | None:
+        """The scorer's settings and files, because editing those has to rescore the runs."""
+        scorer = self.config.scorer
+        if not isinstance(scorer, CommandScorer):
+            return scorer.model_dump() if scorer else None
+        paths = files_named_in(scorer.command, self.root)
+        for name in scorer.paths:
+            paths[name] = self.root / name
+            if not paths[name].exists():
+                raise ConfigError(f"scorer path {name!r} doesn't exist in {self.root}")
+        return {**scorer.model_dump(), "files": {n: hash_tree(path) for n, path in paths.items()}}
 
     def grading_hash(self) -> str:
         """Changes when a pull request edits how it is judged."""
@@ -289,9 +301,14 @@ class Suite(BaseModel):
         )
 
     def input_hash(self, case: Case) -> str:
-        """Changes when what the agent is given changes."""
-        fixture = hash_tree(self.root / case.fixture) if case.fixture else None
-        return digest({"id": case.id, "input": case.input, "fixture": fixture})
+        """Changes when what the agent is given, or what is kept of a run, changes."""
+        parts: dict[str, Any] = {"id": case.id, "input": case.input, "fixture": None}
+        if case.fixture:
+            folder = self.root / case.fixture
+            parts["fixture"] = hash_files(_walk(folder, skip=()), folder)
+        if case.expect.files:
+            parts["files"] = sorted(case.expect.files)
+        return digest(parts)
 
 
 def digest(value: Any) -> str:
@@ -299,7 +316,8 @@ def digest(value: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-IGNORED_FOLDERS = {
+# Not part of an agent, even where git doesn't ignore them.
+IGNORED = {
     ".git",
     ".venv",
     "venv",
@@ -309,49 +327,87 @@ IGNORED_FOLDERS = {
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
+    ".DS_Store",
+    ".env",
 }
 
 
-def list_files(folder: Path) -> list[Path]:
-    """Every file in a folder. In a git repository, files git ignores are left out.
+def list_files(path: Path, *, tracked_only: bool = False) -> list[Path]:
+    """Every file in a folder, or the file itself.
 
-    Otherwise an agent that writes a log or cache would look like a new version
-    after every run.
+    In a git repository, files git ignores are left out. Otherwise an agent that writes
+    a log or cache would look like a new version after every run.
     """
-    return _known_to_git(folder) or _walk(folder)
+    if not path.is_dir():
+        return [path]
+    return _known_to_git(path, tracked_only) or _walk(path)
 
 
-def hash_tree(path: Path, skip: Collection[Path] = ()) -> str:
+def hash_tree(path: Path) -> str:
     """Hash a file or folder by content."""
+    return hash_files(list_files(path), path)
+
+
+def hash_files(files: Iterable[Path], root: Path, *, follow: bool = True) -> str:
     result = hashlib.sha256()
-    for file in [path] if path.is_file() else list_files(path):
-        if file in skip:
+    for file in files:
+        name = file.relative_to(root).as_posix() if file != root else file.name
+        if file.is_symlink() or not file.is_file() or not os.access(file, os.R_OK):
+            content = _stand_in(file, follow).encode()
+            result.update(f"{name}\0{len(content)}\0".encode() + content)
             continue
-        name = file.relative_to(path).as_posix() if file != path else file.name
-        content = str(file.readlink()).encode() if file.is_symlink() else file.read_bytes()
-        result.update(f"{name}\0{len(content)}\0".encode())
-        result.update(content)
+        with file.open("rb") as stream:
+            result.update(f"{name}\0{os.fstat(stream.fileno()).st_size}\0".encode())
+            # In parts, because an agent's folder can hold files bigger than the memory.
+            while part := stream.read(1 << 20):
+                result.update(part)
     return result.hexdigest()
 
 
-def _known_to_git(folder: Path) -> list[Path]:
-    command = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-    try:
-        listed = subprocess.run(command, cwd=folder, capture_output=True, text=True)
-    except FileNotFoundError:
-        return []
-    names = sorted(set(listed.stdout.split("\0")) - {""}) if listed.returncode == 0 else []
+def _stand_in(file: Path, follow: bool) -> str:
+    """What to hash for something that isn't an ordinary file."""
+    if file.is_symlink():
+        # What it points to can change while the link stays the same. In a folder it points
+        # to, other links to folders aren't followed, because they may lead back here.
+        target = Path(os.path.realpath(file))
+        files = [target] if target.is_file() else []
+        if follow and target.is_dir():
+            files = _known_to_git(target, tracked_only=False)
+        return f"{file.readlink()} {hash_files(files, target, follow=False)}"
+    if file.is_dir():
+        # Git lists a submodule as a single entry. Its commit says what is in it.
+        command = ["git", "submodule", "status", "--", file.name]
+        status = _run_git(command, file.parent)
+        return " ".join(re.findall(r"[0-9a-f]{40,}", status))
+    return "missing or unreadable"
+
+
+def _known_to_git(folder: Path, tracked_only: bool) -> list[Path]:
+    command = ["git", "ls-files", "-z", "--cached"]
+    if not tracked_only:
+        command += ["--others", "--exclude-standard"]
+        command += [f"--exclude={name}" for name in sorted(IGNORED)]
+    names = sorted(set(_run_git(command, folder).split("\0")) - {""})
     paths = [folder / name for name in names]
-    return [path for path in paths if path.is_file() or path.is_symlink()]
+    return [path for path in paths if path.exists() or path.is_symlink()]
 
 
-def _walk(folder: Path) -> list[Path]:
+def _run_git(command: list[str], folder: Path) -> str:
+    """What git prints, or nothing if it isn't there or fails."""
+    try:
+        done = subprocess.run(command, cwd=folder, env=child_env(), capture_output=True, text=True)
+    except FileNotFoundError:
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def _walk(folder: Path, skip: Collection[str] = IGNORED) -> list[Path]:
     found = []
     for entry in sorted(folder.iterdir()):
-        if entry.name in IGNORED_FOLDERS or entry.name == ".env":
+        if entry.name in skip:
             continue
         if entry.is_dir() and not entry.is_symlink():
-            found += _walk(entry)
+            found += _walk(entry, skip)
         elif entry.is_file() or entry.is_symlink():
             found.append(entry)
     return found
@@ -359,7 +415,7 @@ def _walk(folder: Path) -> list[Path]:
 
 def files_named_in(command: str, root: Path) -> dict[str, Path]:
     """The scripts a command mentions."""
-    return {part: root / part for part in command.split() if (root / part).is_file()}
+    return {part: root / part for part in shlex.split(command) if (root / part).is_file()}
 
 
 class _Loader(yaml.SafeLoader):

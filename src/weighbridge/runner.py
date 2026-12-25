@@ -33,7 +33,7 @@ from .process import ProcessGroup
 from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
 from .scorers import ScorerUnavailable, build_scorer
 from .store import Run, RunKey, RunStatus, Score, Store
-from .versions import Version, run_setup
+from .versions import Version, check_unedited, run_setup
 
 Side = Literal["baseline", "candidate"]
 SIDES: tuple[Side, Side] = ("baseline", "candidate")
@@ -104,7 +104,6 @@ class Comparison:
         baseline: Version,
         candidate: Version,
         store: Store,
-        data: Path,
         *,
         on_round: Callable[[int, Decision], None] = lambda number, decision: None,
         on_progress: Callable[[str], None] = lambda text: None,
@@ -114,7 +113,6 @@ class Comparison:
         self._suite = suite
         self._versions: dict[Side, Version] = {"baseline": baseline, "candidate": candidate}
         self._store = store
-        self._data = data
         self._on_round = on_round
         self._on_progress = on_progress
         self._processes = ProcessGroup()
@@ -125,7 +123,7 @@ class Comparison:
         self._not_before = time.time() - settings.reuse_days * 86400
         self._fresh = 0
         self._interrupted = False
-        self._crashes = 0
+        self._failed_in_a_row: list[RunKey] = []
         self._check_after = CHECK_AFTER_CRASHES
 
     def try_once(self) -> Tried:
@@ -144,7 +142,7 @@ class Comparison:
         for version in self._versions.values():
             if version.agent.setup:
                 self._on_progress(f"setting up {version.label}")
-            run_setup(version, self._data)
+            run_setup(version)
 
     def run(self) -> Outcome:
         self._set_up()
@@ -231,11 +229,7 @@ class Comparison:
             # Take turns going first, so a slow spell at the provider hits both.
             order = SIDES if position % 2 else SIDES[::-1]
             jobs += [(side, case) for side in order if side in sides]
-        jobs = [
-            (side, case)
-            for side, case in jobs
-            if self._store.find_run(self._key(side, case, number), self._not_before) is None
-        ]
+        jobs = [(side, case) for side, case in jobs if not self._is_saved(side, case, number)]
         if not jobs:
             return
         pool = ThreadPoolExecutor(self._suite.config.runner.concurrency)
@@ -251,7 +245,7 @@ class Comparison:
                     self._fresh += 1
                     self._on_progress(f"round {number}: {done} of {len(jobs)} runs")
                     if problem is None:
-                        error = outside = self._outside_problem(future.result())
+                        error = outside = self._outside_problem(*future.result())
                 if error is not None and problem is None:
                     # Let runs that already started finish and be saved.
                     problem = error
@@ -265,29 +259,39 @@ class Comparison:
         finally:
             pool.shutdown(cancel_futures=True)
         if outside is not None:
-            self._store.forget_failed_runs(self._key(*job, number) for job in jobs)
+            keys = [self._key(*job, number) for job in jobs]
+            self._store.forget_failed_runs([*self._failed_in_a_row, *keys])
         if problem is not None:
             raise problem
 
-    def _outside_problem(self, status: RunStatus) -> Paused | None:
+    def _is_saved(self, side: Side, case: Case, number: int) -> bool:
+        run = self._store.find_run(self._key(side, case, number), self._not_before)
+        if run is None:
+            return False
+        # The time limit may be another one now. Would the run have ended the same way?
+        limit = self._versions[side].agent.timeout_seconds
+        return (run.status == "timeout") == (run.seconds >= limit)
+
+    def _outside_problem(self, key: RunKey, status: RunStatus) -> Paused | None:
         """Several failed runs in a row can mean a dead network or key instead of a bad change.
 
         The old version tells them apart. If it now fails on a case it has already
         handled, the change isn't to blame.
         """
         if status == "ok":
-            self._crashes, self._check_after = 0, CHECK_AFTER_CRASHES
+            self._failed_in_a_row, self._check_after = [], CHECK_AFTER_CRASHES
             return None
-        self._crashes += 1
-        if self._crashes < self._check_after:
+        self._failed_in_a_row.append(key)
+        if len(self._failed_in_a_row) < self._check_after:
             return None
-        self._crashes, self._check_after = 0, self._check_after * 2
+        self._check_after *= 2
         for case in self._suite.cases:
             for number in range(1, self._limits.max_rounds + 1):
                 run = self._store.find_run(self._key("baseline", case, number), self._not_before)
                 if run is not None and run.status == "ok":
                     status, _, problem, _, _ = self._run_with_patience("baseline", case, number)
                     if status == "ok":
+                        self._failed_in_a_row = []
                         return None
                     return Paused(
                         "the old version has stopped working too, so this isn't about the change."
@@ -295,17 +299,12 @@ class Comparison:
                     )
         return None  # It has never worked, which `_check_baseline_works` reports.
 
-    def _run_until_saved(self, side: Side, case: Case, number: int) -> RunStatus:
+    def _run_until_saved(self, side: Side, case: Case, number: int) -> tuple[RunKey, RunStatus]:
         status, result, problem, files, seconds = self._run_with_patience(side, case, number)
-        self._store.save_run(
-            self._key(side, case, number),
-            status,
-            result,
-            files=files,
-            problem=problem,
-            seconds=seconds,
-        )
-        return status
+        check_unedited(self._versions[side])
+        key = self._key(side, case, number)
+        self._store.save_run(key, status, result, files=files, problem=problem, seconds=seconds)
+        return key, status
 
     def _run_with_patience(self, side: Side, case: Case, number: int) -> RunResult:
         """Run once, retrying only when the provider was at fault."""
@@ -328,7 +327,8 @@ class Comparison:
         with tempfile.TemporaryDirectory(prefix="weighbridge-") as folder:
             workdir = Path(folder)
             if case.fixture:
-                shutil.copytree(self._suite.root / case.fixture, workdir, dirs_exist_ok=True)
+                fixture = self._suite.root / case.fixture
+                shutil.copytree(fixture, workdir, dirs_exist_ok=True, ignore_dangling_symlinks=True)
             try:
                 done = self._processes.run(
                     version.agent.command,

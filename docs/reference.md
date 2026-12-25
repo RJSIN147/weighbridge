@@ -123,6 +123,7 @@ prints `{"score": 0.8, "reason": "..."}`:
 scorer:
   type: command
   command: python score.py
+  paths: [rubric.md]           # other files it reads; editing one scores the runs again
   timeout_seconds: 60
 ```
 
@@ -156,10 +157,12 @@ A judge that is often wrong hides part of a drop, so check with code what code c
 | `check` | Checks the files, and says how many runs a comparison can take |
 | `try` | Runs your agent once on every case and shows what fails |
 | `compare` | Compares your working copy with `main` |
-| `compare --baseline HEAD~1` | Compares with another version: a commit, a branch or a folder |
+| `compare --baseline HEAD~1` | Compares with another version: a commit, a branch or a folder. `./main` is a folder even if there is a branch called `main` |
 | `compare --grade-with candidate` | Uses the new version's cases, rules, scorer and limits |
 | `compare --force` | Runs even if the agent didn't change, to see how much it varies |
 | `history`, `show` | Past comparisons |
 | `approve <id> --reason "..."`, `reject` | Your decision, when a comparison needs one |
 
 Exit codes: 0 pass, 1 block, 2 a problem to fix, 3 needs a person, 75 paused.
+
+If you edit the agent while it runs, the comparison stops and asks you to start again.

@@ -164,7 +164,7 @@ def _try(args: argparse.Namespace) -> int:
     data = data_folder(project)
     store = Store(data / "weighbridge.db")
     try:
-        tried = _run_once(suite, version, store, data)
+        tried = _run_once(suite, version, store)
     except Paused as paused:
         print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
         return EXIT_CODES["paused"]
@@ -175,8 +175,8 @@ def _try(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_once(suite: Suite, version: Version, store: Store, data: Path) -> Tried:
-    comparison = Comparison(suite, version, version, store, data, on_progress=Progress())
+def _run_once(suite: Suite, version: Version, store: Store) -> Tried:
+    comparison = Comparison(suite, version, version, store, on_progress=Progress())
     try:
         return comparison.try_once()
     except NothingWorks as error:
@@ -203,7 +203,7 @@ def _compare_versions(args: argparse.Namespace) -> int:
     store = Store(data / "weighbridge.db")
     try:
         if not baseline.has_agent:
-            report = _first_report(suite, baseline, candidate, store, data)
+            report = _first_report(suite, baseline, candidate, store)
         elif baseline.fingerprint == candidate.fingerprint and not args.force:
             unwatched = unwatched_changes(baseline, candidate)
             report = skipped_report(
@@ -224,7 +224,6 @@ def _compare_versions(args: argparse.Namespace) -> int:
                 baseline,
                 candidate,
                 store,
-                data,
                 on_round=_print_round,
                 on_progress=Progress(),
             )
@@ -240,7 +239,7 @@ def _compare_versions(args: argparse.Namespace) -> int:
                 if baseline.has_config:
                     raise
                 # The agent was there, but not yet in a form the gate can run.
-                report = _first_report(suite, baseline, candidate, store, data)
+                report = _first_report(suite, baseline, candidate, store)
         store.save_comparison(report.id, report.verdict, report.model_dump_json())
         decision = store.last_decision(report.id)
         text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
@@ -252,13 +251,11 @@ def _compare_versions(args: argparse.Namespace) -> int:
         store.close()
 
 
-def _first_report(
-    suite: Suite, baseline: Version, candidate: Version, store: Store, data: Path
-) -> Report:
+def _first_report(suite: Suite, baseline: Version, candidate: Version, store: Store) -> Report:
     """There is nothing to compare with yet, but a broken agent or case still shows."""
     print(f"No old version to compare with. Running {candidate.label} once", file=sys.stderr)
     try:
-        tried = _run_once(suite, candidate, store, data)
+        tried = _run_once(suite, candidate, store)
     except Paused as paused:
         return skipped_report("paused", suite, baseline, candidate, paused=paused)
     return skipped_report("first", suite, baseline, candidate, tried=tried)
