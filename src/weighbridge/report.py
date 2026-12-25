@@ -101,12 +101,12 @@ def for_terminal(markdown: str) -> str:
 def points(value: float, limit: float | None = None) -> str:
     """A change in score, in words.
 
-    If rounding would make it look equal to the `limit`, it gets more digits, so that a
-    reader can see on which side it is.
+    With a `limit`, it gets more digits if rounding would make it look equal to that or to
+    zero, so that a reader can see on which side it is.
     """
     number = float(round(value * 100))
     for digits in (1, 2, 3):
-        if limit is None or number != -limit * 100 or value == -limit:
+        if limit is None or number not in (0, -limit * 100) or value in (0, -limit):
             break
         number = round(value * 100, digits)
     if number == 0:

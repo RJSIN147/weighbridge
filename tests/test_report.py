@@ -22,6 +22,8 @@ def test_points(value, text):
         (-0.1, "10 points worse"),
         (-0.0721, "7 points worse"),
         (0.1, "10 points better"),
+        (-0.002, "0.2 points worse"),
+        (0, "no change"),
     ],
 )
 def test_points_near_the_limit_show_which_side_they_are_on(value, text):
