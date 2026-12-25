@@ -168,7 +168,7 @@ def _numbers(report: Report) -> list[str]:
         lines.append(f"| Tokens per run | {old.tokens:,.0f} | {new.tokens:,.0f} |")
     if old.cost_usd or new.cost_usd:
         lines.append(f"| Cost per run | ${old.cost_usd:.4f} | ${new.cost_usd:.4f} |")
-    lines.append(f"| Time per run | {old.seconds:.1f}s | {new.seconds:.1f}s |")
+    lines.append(f"| Time per run | {_time(old.seconds)} | {_time(new.seconds)} |")
     lines += [
         "",
         f"**Change on these cases:** {points(report.change, report.max_drop)}."
@@ -179,6 +179,10 @@ def _numbers(report: Report) -> list[str]:
     if report.small_drop:
         lines += ["The new version is slightly worse, but within the limit.", ""]
     return lines
+
+
+def _time(seconds: float) -> str:
+    return f"{seconds:.1f}s" if seconds >= 0.1 else f"{seconds * 1000:.0f}ms"
 
 
 def _likely(low: float, high: float, limit: float) -> str:
