@@ -14,7 +14,16 @@ from typing import Any
 
 from .config import ConfigError
 from .evidence import Report
-from .report import DECIDE_END, DECIDE_START, Advice, code_block, notes, render
+from .report import (
+    DECIDE_END,
+    DECIDE_START,
+    DECISIONS,
+    Advice,
+    code_block,
+    headline,
+    notes,
+    render,
+)
 
 CONTEXT = "weighbridge"
 NEEDS_PERSON = "Needs a person"
@@ -267,17 +276,19 @@ def handle_comment(allow_author: Callable[[str], bool]) -> str:
     github.set_status(head, project, "success" if approved else "failure", outcome)
     existing = github.find_report_comment(number, project)
     if existing:
-        body = _decided(existing["body"], approved, person, comment["html_url"])
+        body = _decided(existing["body"], approved, person, comment["html_url"], project)
         github.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
     return outcome
 
 
-def _decided(body: str, approved: bool, person: str, link: str) -> str:
+def _decided(body: str, approved: bool, person: str, link: str, project: str) -> str:
     """The report comment once a person has decided."""
     # The last markers are ours. Earlier ones could only be quoted agent output.
     start, end = body.rfind(DECIDE_START), body.rfind(DECIDE_END)
     if 0 <= start < end:
         body = body[:start] + body[end + len(DECIDE_END) :].lstrip("\n")
     # Link to the person's own comment instead of copying its text.
-    headline = f"## {'✅ Approved' if approved else '⛔ Rejected'} by {person} ([why]({link}))"
-    return re.sub(r"^## .*$", lambda _: headline, body, count=1, flags=re.M)
+    top = headline(f"{DECISIONS[approved]} by {person}", project)
+    top += f"\n\n**Why:** [{person}'s comment]({link})"
+    # The second part is there if someone decided before.
+    return re.sub(r"^## .*(\n\n\*\*Why:\*\* .*)?$", lambda _: top, body, count=1, flags=re.M)

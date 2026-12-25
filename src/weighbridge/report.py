@@ -12,6 +12,7 @@ from .evidence import CaseChange, Report, RunView
 from .matching import as_text
 from .store import PersonDecision
 
+DECISIONS = {True: "✅ Approved", False: "⛔ Rejected"}
 HEADLINES = {
     "pass": "✅ Pass",
     "block": "⛔ Block",
@@ -54,12 +55,10 @@ def render(
     """The report as Markdown. Agent output is untrusted, so it only appears in code."""
     advice = advice or Advice()
     shown = None if every_case else MAX_CASES_SHOWN
-    headline = HEADLINES[report.verdict]
+    found = HEADLINES[report.verdict]
     if decision:
-        word = "✅ Approved" if decision.approved else "⛔ Rejected"
-        headline = f"{word} by {_plain(decision.person)}"
-    where = f" in {_code(project)}" if project != "." else ""
-    lines = [f"## {headline}{where}", ""]
+        found = f"{DECISIONS[decision.approved]} by {_plain(decision.person)}"
+    lines = [headline(found, project), ""]
     reason = f"{_plain(report.reason[:1].upper() + report.reason[1:]).rstrip('.')}."
     if decision:
         lines += [f"**Why:** {_plain(decision.reason)}", ""]
@@ -93,6 +92,11 @@ def render(
         lines += [DECIDE_START, "### Decide", "", advice.decide, "", DECIDE_END, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
     return "\n".join(lines) + "\n"
+
+
+def headline(text: str, project: str) -> str:
+    """With several agents in a repository, a report has to say which one it's about."""
+    return f"## {text}" + (f" in {_code(project)}" if project != "." else "")
 
 
 def render_try(report: Report, never_called: list[str], *, usage_missing: bool = False) -> str:

@@ -212,8 +212,11 @@ def test_someone_pasting_the_marker_is_not_mistaken_for_the_report(github):
     assert len(github.comments) == 2
 
 
-@pytest.mark.parametrize(("word", "state"), [("approve", "success"), ("reject", "failure")])
-def test_a_person_decides(github, word, state):
+@pytest.mark.parametrize(
+    ("word", "state", "title"),
+    [("approve", "success", "✅ Approved"), ("reject", "failure", "⛔ Rejected")],
+)
+def test_a_person_decides(github, word, state, title):
     publish_report(github)
     outcome = comment(github, f"Looked at it.\n/weighbridge {word} {ID} wording only")
     assert outcome.endswith(f"by maria ({ID}): wording only")
@@ -221,7 +224,9 @@ def test_a_person_decides(github, word, state):
     assert github.statuses[0]["sha"] == HEAD
     assert github.statuses[0]["context"] == "weighbridge"
     body = github.comments[0]["body"]
-    assert body.startswith(marker(".")) and " by maria ([why](https://" in body
+    assert body.startswith(
+        f"{marker('.')}\n## {title} by maria\n\n**Why:** [maria's comment](https:"
+    )
     assert "Needs a person" not in body and "### Decide" not in body
     assert "| Score |" in body and "For commit `1a2b3c4`" in body
 
@@ -272,6 +277,7 @@ def test_a_person_can_change_their_mind(github):
     assert [status["state"] for status in github.statuses] == ["failure", "success", "pending"]
     body = github.comments[0]["body"]
     assert "Rejected by maria" in body and "Approved" not in body
+    assert body.count("**Why:**") == 1 and "The runs don't settle it" in body
 
 
 @pytest.mark.parametrize(
@@ -341,6 +347,9 @@ def test_a_decision_is_about_one_agent_only(github):
         "weighbridge (agents/mine)": "success",
         "weighbridge (agents/theirs)": "pending",
     }
+    theirs, mine = [found["body"] for found in github.comments if "## " in found["body"]]
+    assert "Needs a person in `agents/theirs`" in theirs
+    assert "## ✅ Approved by author in `agents/mine`\n" in mine
 
 
 def test_a_report_that_is_too_long_still_arrives(github):
