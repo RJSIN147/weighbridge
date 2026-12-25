@@ -1,5 +1,5 @@
 {
   "mistake_rate": 0.02,
   "skips_lookup": 0.0,
-  "never_refunds": []
+  "never_refunds": ["gift card"]
 }
