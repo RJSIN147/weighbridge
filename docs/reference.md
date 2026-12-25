@@ -3,6 +3,9 @@
 Only `version`, `agent.command` and `cases` are required. `weighbridge check` tells you about
 mistakes without running anything.
 
+Both files are read the way JSON is: dates, times such as 12:30, and words such as yes and no stay
+text. Commands don't run in a shell. If yours needs `&&`, `~` or `$HOME`, put it in `sh -c '...'`.
+
 ## weighbridge.yaml
 
 ```yaml
@@ -96,13 +99,14 @@ change that.
 
 This is how `state`, `fields`, `with` and an output's `equals` compare:
 
-- An object matches if the keys you list match. Extra keys are fine.
+- An object matches if the keys you list match. Extra keys are fine. Only `{}` means an empty one.
 - A list has to match in full and in order.
 - `5` and `5.0` are equal. `5` and `"5"` aren't.
+- For a condition, a missing key is null. So `{$not: closed}` accepts it, and `{$lt: 5}` doesn't.
 
 | Condition | Matches |
 |---|---|
-| `{$lt: 5}`, `{$lte: 5}`, `{$gt: 5}`, `{$gte: 5}` | Smaller or larger numbers. Also text, so `"2026-01-31"` works |
+| `{$lt: 5}`, `{$lte: 5}`, `{$gt: 5}`, `{$gte: 5}` | Smaller or larger numbers, also if the agent sent them as text. Two texts compare by alphabet, which works for dates such as 2026-01-31 |
 | `{$in: [open, new]}` | Any of these |
 | `{$not: closed}` | Anything else |
 | `{$contains: {id: A1}}` | A list with an item that matches, or text that contains this |

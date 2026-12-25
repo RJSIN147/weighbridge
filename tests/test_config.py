@@ -42,11 +42,34 @@ def test_loads_a_small_project(tmp_path):
         (CONFIG, "[]", "no cases"),
         (CONFIG.replace("cases.yaml", "other.yaml"), "[]", "no case file"),
         ("just text", "[]", "must contain settings"),
+        (CONFIG + "rules: [{never: x, never: y}]", "[]", "'never' is there twice"),
+        (CONFIG.replace("python agent.py", '"python \'agent.py"'), "[]", "No closing quotation"),
+        (CONFIG.replace("python agent.py", '""'), "[]", "command is empty"),
+        (CONFIG.replace("cases.yaml", "."), "[]", "must be a file in this folder"),
+        (CONFIG.replace("cases.yaml", "/cases.yaml"), "[]", "must be a file in this folder"),
+        (CONFIG, "- {id: a, input: 1, expect: {output: {matches: '('}}}", "regular expression"),
+        (CONFIG, "- {id: a, input: 1, expect: {output: {equals: {$is: 1}}}}", "condition '\\$is'"),
+        (CONFIG, "- {id: a, input: 1, expect: {output: {fields: {n: {$is: 1}}}}}", "'\\$is'"),
+        (CONFIG, "- {id: a, input: 1, expect: {state: {n: {$is: 1}}}}", "'\\$is'"),
     ],
 )
 def test_mistakes_are_explained(tmp_path, config, cases, message):
     with pytest.raises(ConfigError, match=message):
         load_suite(write(tmp_path, config, cases))
+
+
+def test_yaml_is_read_like_json(tmp_path):
+    cases = "- {id: a, input: {today: 2026-03-20, at: 12:30, on: yes, 1: no, paid: true, n: 1.5}}"
+    [case] = load_suite(write(tmp_path, cases=cases)).cases
+    expected = {"today": "2026-03-20", "at": "12:30", "on": "yes", "1": "no", "paid": True}
+    assert case.input == {**expected, "n": 1.5}
+
+
+def test_a_file_that_is_not_utf8_is_explained(tmp_path):
+    write(tmp_path)
+    (tmp_path / "cases.yaml").write_bytes("- {id: a, input: café}".encode("latin-1"))
+    with pytest.raises(ConfigError, match="isn't UTF-8"):
+        load_suite(tmp_path)
 
 
 def test_an_unquoted_number_is_text_to_look_for(tmp_path):

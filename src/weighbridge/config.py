@@ -4,22 +4,66 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shlex
 import subprocess
 from collections.abc import Collection
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .decide import Limits
-from .matching import missing_dollars, unknown_conditions
+from .matching import condition_problems, missing_dollars
 
 CONFIG_NAME = "weighbridge.yaml"
+YAML_TAG = "tag:yaml.org,2002:"
 
 
 class ConfigError(ValueError):
     """Something in the project's files needs fixing."""
+
+
+def _check_conditions(value: Any) -> Any:
+    if problems := condition_problems(value):
+        raise ValueError(problems[0])
+    return value
+
+
+def _check_arguments(value: dict[str, Any]) -> dict[str, Any]:
+    if any(name.startswith("$") for name in value):
+        raise ValueError("a condition needs an argument's name, as in {amount: {$gt: 200}}")
+    return value
+
+
+def _check_pattern(value: str) -> str:
+    try:
+        re.compile(value)
+    except re.error as error:
+        raise ValueError(f"{value!r} isn't a valid regular expression: {error}") from error
+    return value
+
+
+def _check_command(value: str) -> str:
+    if not shlex.split(value):  # which also notices a quote that isn't closed
+        raise ValueError("the command is empty")
+    return value
+
+
+Conditions = Annotated[Any, AfterValidator(_check_conditions)]
+Fields = Annotated[dict[str, Any], AfterValidator(_check_conditions)]
+Arguments = Annotated[Fields, AfterValidator(_check_arguments)]
+Pattern = Annotated[str, AfterValidator(_check_pattern)]
+Command = Annotated[str, AfterValidator(_check_command)]
 
 
 class Strict(BaseModel):
@@ -28,7 +72,7 @@ class Strict(BaseModel):
 
 class ToolMatch(Strict):
     tool: str
-    with_: dict[str, Any] = Field(default_factory=dict, alias="with")
+    with_: Arguments = Field(default_factory=dict, alias="with")
 
 
 class Rule(Strict):
@@ -40,7 +84,7 @@ class Rule(Strict):
     order: list[str] | None = Field(default=None, min_length=2)
     only: list[str] | None = None
 
-    with_: dict[str, Any] = Field(default_factory=dict, alias="with")
+    with_: Arguments = Field(default_factory=dict, alias="with")
     times: int | None = Field(default=None, ge=1)
     unless_before: str | ToolMatch | None = None
     critical: bool | None = None
@@ -57,7 +101,6 @@ class Rule(Strict):
             raise ValueError("'times' only works with must_call")
         if self.unless_before is not None and kind != "never":
             raise ValueError("'unless_before' only works with never")
-        _reject_unknown(self.with_)
         return self
 
     @property
@@ -76,11 +119,11 @@ class Rule(Strict):
 
 
 class OutputCheck(Strict):
-    equals: Any = None
+    equals: Conditions = None
     contains: list[str] = Field(default_factory=list)
     not_contains: list[str] = Field(default_factory=list)
-    matches: str | None = None
-    fields: dict[str, Any] | None = None
+    matches: Pattern | None = None
+    fields: Fields | None = None
 
     @field_validator("contains", "not_contains", mode="before")
     @classmethod
@@ -98,14 +141,8 @@ class FileCheck(Strict):
 
 class Expect(Strict):
     output: OutputCheck | None = None
-    state: Any = None
+    state: Conditions = None
     files: dict[str, FileCheck] = Field(default_factory=dict)
-
-    @field_validator("state")
-    @classmethod
-    def _known_conditions(cls, value: Any) -> Any:
-        _reject_unknown(value)
-        return value
 
 
 class Case(Strict):
@@ -118,8 +155,8 @@ class Case(Strict):
 
 
 class AgentConfig(Strict):
-    command: str
-    setup: str | None = None
+    command: Command
+    setup: Command | None = None
     paths: list[str] = Field(default_factory=lambda: ["."], min_length=1)
     env: list[str] = Field(default_factory=list)
     timeout_seconds: float = Field(default=120, gt=0)
@@ -127,7 +164,7 @@ class AgentConfig(Strict):
 
 class CommandScorer(Strict):
     type: Literal["command"]
-    command: str
+    command: Command
     timeout_seconds: float = Field(default=60, gt=0)
 
 
@@ -200,6 +237,14 @@ class Config(Strict):
     @classmethod
     def _one_or_many(cls, value: Any) -> Any:
         return [value] if isinstance(value, str) else value
+
+    @field_validator("cases")
+    @classmethod
+    def _inside_the_folder(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not Path(name).name or Path(name).is_absolute():
+                raise ValueError(f"{name!r} must be a file in this folder, or a pattern for some")
+        return value
 
 
 class Suite(BaseModel):
@@ -317,16 +362,46 @@ def files_named_in(command: str, root: Path) -> dict[str, Path]:
     return {part: root / part for part in command.split() if (root / part).is_file()}
 
 
-def _reject_unknown(value: Any) -> None:
-    if unknown := unknown_conditions(value):
-        raise ValueError(f"unknown condition {unknown[0]!r}")
+class _Loader(yaml.SafeLoader):
+    """Reads YAML as the JSON that agents get and send.
+
+    Names are text. So are dates, times such as 12:30, and words such as yes and no,
+    which YAML would turn into something else.
+    """
+
+    def compose_scalar_node(self, anchor: Any) -> Any:
+        node = super().compose_scalar_node(anchor)
+        kind = node.tag.removeprefix(YAML_TAG)
+        if (
+            kind == "timestamp"
+            or (kind in ("int", "float") and ":" in node.value)
+            or (kind == "bool" and node.value.lower() not in ("true", "false"))
+        ):
+            node.tag = f"{YAML_TAG}str"
+        return node
+
+    def compose_mapping_node(self, anchor: Any) -> Any:
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode) or key.tag == f"{YAML_TAG}merge":
+                continue
+            if key.value in seen:
+                # YAML would keep only the last one, and a rule would be lost.
+                problem = f"{key.value!r} is there twice"
+                raise yaml.composer.ComposerError(None, None, problem, key.start_mark)
+            seen.add(key.value)
+            key.tag = f"{YAML_TAG}str"
+        return node
 
 
 def _read_yaml(path: Path) -> Any:
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.load(path.read_text(encoding="utf-8"), _Loader)
     except FileNotFoundError:
         raise ConfigError(f"{path} doesn't exist") from None
+    except UnicodeDecodeError as error:
+        raise ConfigError(f"{path} isn't UTF-8 text: {error}") from error
     except yaml.YAMLError as error:
         raise ConfigError(f"{path} isn't valid YAML: {error}") from error
 

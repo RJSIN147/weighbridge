@@ -152,7 +152,9 @@ def _apply(rule: Rule, actions: Sequence[Action]) -> tuple[str, str]:
 
 
 def _hits(tool: str, args: dict[str, Any], actions: Sequence[Action]) -> list[int]:
-    return [i for i, a in enumerate(actions) if a.tool == tool and matches(args, a.args)]
+    return [
+        i for i, a in enumerate(actions) if a.tool == tool and (not args or matches(args, a.args))
+    ]
 
 
 def _short(value: Any, limit: int = 160) -> str:
