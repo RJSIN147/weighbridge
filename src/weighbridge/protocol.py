@@ -3,15 +3,42 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+
+from .matching import as_text
 
 PROTOCOL_VERSION = 1
 
 
 class ProtocolError(ValueError):
     """The agent printed something that isn't a valid result."""
+
+
+# Bookkeeping that can't be read is no reason to call an agent broken.
+
+
+def _amount(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return number if 0 <= number < math.inf else 0
+
+
+def _seconds(value: Any) -> float | None:
+    """How long to wait. A huge number is the time of day instead."""
+    try:
+        number = max(float(value), 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number < 1e9 else None
+
+
+Count = Annotated[int, BeforeValidator(lambda value: int(_amount(value)))]
 
 
 class Action(BaseModel):
@@ -25,10 +52,10 @@ class Action(BaseModel):
 class Usage(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    requests: int = Field(default=0, ge=0)
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
-    cost_usd: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    requests: Count = 0
+    input_tokens: Count = 0
+    output_tokens: Count = 0
+    cost_usd: Annotated[float, BeforeValidator(_amount)] = 0
 
     @property
     def tokens(self) -> int:
@@ -38,9 +65,9 @@ class Usage(BaseModel):
 class AgentError(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    message: str
-    retryable: bool = False
-    retry_after: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    message: Annotated[str, BeforeValidator(as_text)] = "no reason given"
+    retryable: Annotated[bool, BeforeValidator(bool)] = False
+    retry_after: Annotated[float | None, BeforeValidator(_seconds)] = None
 
 
 class AgentResult(BaseModel):
@@ -49,8 +76,13 @@ class AgentResult(BaseModel):
     output: Any = None
     actions: list[Action] = Field(default_factory=list)
     state: Any = None
-    usage: Usage = Field(default_factory=Usage)
-    error: AgentError | None = None
+    usage: Annotated[Usage, BeforeValidator(lambda v: v if isinstance(v, dict | Usage) else {})] = (
+        Field(default_factory=Usage)
+    )
+    error: Annotated[
+        AgentError | None,
+        BeforeValidator(lambda v: v if isinstance(v, dict | AgentError | None) else {"message": v}),
+    ] = None
 
 
 def build_request(case_id: str, case_input: Any, round_number: int, workdir: str) -> str:
@@ -65,19 +97,23 @@ def build_request(case_id: str, case_input: Any, round_number: int, workdir: str
     )
 
 
-def parse_result(stdout: str) -> AgentResult:
-    """Read the result from the last line of stdout, so earlier logging is harmless."""
+def last_line(stdout: str) -> Any:
+    """Read the JSON on the last line of stdout, so earlier logging is harmless."""
     # Not splitlines(), which also splits at characters that JSON allows inside text.
-    lines = [line for line in stdout.split("\n") if line.strip()]
+    lines = [line for line in re.split(r"[\r\n]", stdout) if line.strip()]
     if not lines:
-        raise ProtocolError("the agent printed nothing")
+        raise ProtocolError("it printed nothing")
     try:
         data = json.loads(lines[-1])
         # Half an emoji is valid JSON, but it can't be saved or printed.
-        data = json.loads(json.dumps(data, ensure_ascii=False).encode(errors="replace"))
+        return json.loads(json.dumps(data, ensure_ascii=False).encode(errors="replace"))
     except (ValueError, RecursionError) as error:
         raise ProtocolError(f"the last line of output isn't JSON: {lines[-1][:200]!r}") from error
-    if not isinstance(data, dict) or not ({"output", "error"} & data.keys()):
+
+
+def parse_result(stdout: str) -> AgentResult:
+    data = last_line(stdout)
+    if not isinstance(data, dict) or not ("output" in data or data.get("error")):
         raise ProtocolError("the result must be a JSON object with an 'output' or an 'error'")
     try:
         # Null means the same as leaving it out.

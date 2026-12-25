@@ -7,8 +7,9 @@ from pathlib import Path
 
 from ..budget import TryLater
 from ..config import Case, CommandScorer, ConfigError
+from ..matching import as_text
 from ..process import ProcessGroup
-from ..protocol import AgentResult
+from ..protocol import AgentResult, last_line
 from . import ScoreFunction
 
 
@@ -33,10 +34,12 @@ def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup)
                 f"the scorer failed on case {case.id}:\n{done.stderr.strip()[-2000:]}"
             )
         try:
-            reply = json.loads(done.stdout.strip().splitlines()[-1])
-            value, reason = float(reply["score"]), str(reply.get("reason", ""))
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-            raise ConfigError(f"the scorer's reply for case {case.id} isn't valid") from error
+            reply = last_line(done.stdout)
+            value, reason = float(reply["score"]), as_text(reply.get("reason") or "")
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ConfigError(
+                f"the scorer's reply for case {case.id} isn't valid: {done.stdout.strip()[-200:]!r}"
+            ) from error
         if not 0 <= value <= 1:
             raise ConfigError(f"the scorer gave case {case.id} {value}, not a score from 0 to 1")
         return value, reason
