@@ -208,7 +208,8 @@ The details that matter:
 
 With fewer than 8 cases the gate never passes a change by itself. Cases that the old
 version never passes don't count, since they can't show a drop, unless the new version is
-clearly better. Below 3 cases it can't block for the scores either.
+clearly better. Below 3 cases it can't block for the scores either. A single case stops
+after the first rounds, because more of them can't say anything about the whole agent.
 
 ### How often is it right?
 

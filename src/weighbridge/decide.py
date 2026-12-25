@@ -175,7 +175,7 @@ def decide(
         if chance_of_direction([case.change for case in cases.values()]) <= MAX_LUCK_TO_BLOCK:
             return result(Verdict.BLOCK, "The new version is clearly worse, and past the limit")
         return result(Verdict.REVIEW, "The new version is worse, but only in a few cases")
-    if rounds < limits.max_rounds:
+    if rounds < limits.max_rounds and len(cases) > 1:  # one case can't show anything for all
         return result(Verdict.CONTINUE, "Not clear yet")
     if high < 0:
         return result(Verdict.REVIEW, "The new version is worse, but it may be within the limit")

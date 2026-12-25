@@ -110,6 +110,12 @@ def test_small_suites_never_pass_by_themselves():
     assert "Only 7 cases" in decision.reason
 
 
+def test_a_single_case_does_not_run_on_for_nothing():
+    """However many rounds it gets, it can't show anything about the whole agent."""
+    assert decide(suite((1, [1], [1])), Limits()).verdict == Verdict.CONTINUE
+    assert decide(suite((1, [1, 1], [1, 0])), Limits()).verdict == Verdict.REVIEW
+
+
 def test_cases_that_always_fail_do_not_count_towards_a_pass():
     cases = suite((7, [1] * 4, [1] * 4), (13, [0] * 4, [0] * 4))
     decision = final(cases)
