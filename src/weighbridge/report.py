@@ -151,7 +151,7 @@ def _names(items: list[str]) -> str:
 
 def _tried(shown: list[FailedCase], failed: int, total: int) -> list[str]:
     """One run per case, with the ones that failed."""
-    lines = [f"**{total - failed} of {_count(total, 'case')} passed**, in one run each.", ""]
+    lines = [f"**{total - failed} of {count(total, 'case')} passed**, in one run each.", ""]
     for case in shown:
         lines += _details(f"<code>{case.id}</code>", case.input, {"What it did": case.run})
     return lines
@@ -206,8 +206,8 @@ def _broken_rules(report: Report) -> list[str]:
         "|---|---|---|---|",
     ]
     lines += [
-        f"| {_code(item.rule)} | {item.baseline_runs} of {_count(item.baseline_checked, 'run')}"
-        f" | {item.candidate_runs} of {_count(item.candidate_checked, 'run')}"
+        f"| {_code(item.rule)} | {item.baseline_runs} of {count(item.baseline_checked, 'run')}"
+        f" | {item.candidate_runs} of {count(item.candidate_checked, 'run')}"
         f" | {_names(item.cases) or 'none'} |"
         for item in report.broken_rules
     ]
@@ -285,15 +285,15 @@ def _runs(report: Report) -> str:
     total = report.baseline.runs + report.candidate.runs + report.extra_runs
     if not total:
         return "no runs used" if not report.fresh_runs else f"{report.fresh_runs} runs so far"
-    rounds = f"{_count(report.rounds, 'round')}, " if report.rounds else ""
-    text = f"{_count(report.cases, 'case')}, {rounds}{total} runs"
+    rounds = f"{count(report.rounds, 'round')}, " if report.rounds else ""
+    text = f"{count(report.cases, 'case')}, {rounds}{total} runs"
     if report.rechecked:
-        text += f" ({report.extra_runs} extra for {_count(len(report.rechecked), 'case')})"
+        text += f" ({report.extra_runs} extra for {count(len(report.rechecked), 'case')})"
     saved = total - report.fresh_runs
     return text + (f", {saved} of them saved from before" if saved > 0 else "")
 
 
-def _count(number: int, noun: str) -> str:
+def count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 

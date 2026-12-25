@@ -59,7 +59,7 @@ You need macOS or Linux, Python 3.11 or newer, and [uv](https://docs.astral.sh/u
 ```sh
 uv tool install git+https://github.com/RJSIN147/weighbridge
 cd your-agent
-weighbridge init       # writes weighbridge.yaml and cases.yaml
+weighbridge init       # writes weighbridge.yaml, cases.yaml and a stand-in agent.py
 weighbridge check      # finds mistakes in them, and says how many runs a comparison can take
 weighbridge try        # runs your agent once on every case
 weighbridge compare    # compares your working copy with main

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -107,6 +108,21 @@ def unwatched_changes(old: Version, new: Version) -> list[str]:
         found.append({_name(file, root): hash_files([file], root) for file in others})
     before, after = found
     return sorted(name for name in before | after if before.get(name) != after.get(name))
+
+
+def missing_from_command(version: Version) -> list[str]:
+    """What the agent's command needs, but isn't there. Its setup may still install that."""
+    if version.agent.setup:
+        return []
+    program, *rest = shlex.split(version.agent.command)
+    where = str(version.root / program) if "/" in program else program
+    problems = [] if shutil.which(where) else [f"can't find the program {program!r}"]
+    scripts = [part for part in rest if re.fullmatch(r"[\w./-]+\.(py|m?js|ts|sh|rb|jar)", part)]
+    return problems + [
+        f"{script!r} in the command doesn't exist in {version.root}"
+        for script in scripts
+        if not (version.root / script).exists()
+    ]
 
 
 def files_not_in_git(version: Version) -> list[str]:

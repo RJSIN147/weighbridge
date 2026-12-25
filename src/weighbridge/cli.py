@@ -30,7 +30,7 @@ from .evidence import (
     usage_missing,
 )
 from .redact import redact
-from .report import for_terminal, points, render, render_try
+from .report import count, for_terminal, points, render, render_try
 from .runner import Comparison, NothingWorks, Tried
 from .store import PersonDecision, Store
 from .versions import (
@@ -38,6 +38,7 @@ from .versions import (
     Version,
     data_folder,
     files_not_in_git,
+    missing_from_command,
     resolve,
     run_setup,
     unwatched_changes,
@@ -69,6 +70,22 @@ STARTER_CASES = """\
   expect:
     output:
       contains: 30 days
+"""
+
+
+STARTER_AGENT = """\
+# A stand-in that always gives the same answer. Call your own agent here instead.
+import json
+import sys
+
+request = json.load(sys.stdin)  # request["input"] is what a case asks
+print(json.dumps({"output": "You can return anything within 30 days.", "actions": []}))
+"""
+
+NEXT_STEPS = """
+Let agent.py call your agent, or put another command into weighbridge.yaml. Then:
+  weighbridge try       runs it once on every case
+  weighbridge compare   compares your working copy with main
 """
 
 
@@ -159,21 +176,36 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _init(args: argparse.Namespace) -> int:
-    for name, text in ((CONFIG_NAME, STARTER_CONFIG), ("cases.yaml", STARTER_CASES)):
+    if (args.project / CONFIG_NAME).exists():
+        print(f"This is already set up: {args.project / CONFIG_NAME} exists")
+        return 0
+    starters = {
+        CONFIG_NAME: STARTER_CONFIG,
+        "cases.yaml": STARTER_CASES,
+        "agent.py": STARTER_AGENT,
+    }
+    for name, text in starters.items():
         path = args.project / name
-        if path.exists():
-            print(f"{path} already exists, left alone")
-        else:
+        if not path.exists():
             path.write_text(text)
             print(f"wrote {path}")
+        elif name == "agent.py":
+            print(f"{path} is yours. It has to read a case as JSON from stdin, and print JSON:")
+            print("https://github.com/RJSIN147/weighbridge#connect-your-agent")
+        else:
+            print(f"{path} already exists, left alone")
+    print(NEXT_STEPS, end="")
     return 0
 
 
 def _check(args: argparse.Namespace) -> int:
-    suite = load_suite(args.project.resolve())
+    project = args.project.resolve()
+    suite = load_suite(project)
+    version = resolve(".", project)
     limits = suite.config.limits
     most = len(suite.cases) * limits.max_rounds * 2
-    print(f"{len(suite.cases)} cases, up to {limits.max_rounds} rounds: at most {most} agent runs")
+    cases = count(len(suite.cases), "case")
+    print(f"{cases}, up to {limits.max_rounds} rounds: at most {most} agent runs")
     if len(suite.cases) < MIN_CASES_TO_PASS:
         print(f"A change can't pass by itself with fewer than {MIN_CASES_TO_PASS} cases.")
     elif not can_pass(len(suite.cases), limits.to_limits()):
@@ -183,6 +215,8 @@ def _check(args: argparse.Namespace) -> int:
         )
     for name in suite.missing_dollars():
         print(f"Something is expected to be called {name!r}. To compare numbers, write '${name}'.")
+    for problem in missing_from_command(version):
+        print(f"The agent may not start: {problem}.")
     return 0
 
 

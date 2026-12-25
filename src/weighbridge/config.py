@@ -371,6 +371,8 @@ def _read_yaml(path: Path) -> Any:
         return yaml.load(path.read_text(encoding="utf-8"), _Loader)
     except FileNotFoundError:
         raise ConfigError(f"{path} doesn't exist") from None
+    except IsADirectoryError:
+        raise ConfigError(f"{path} is a folder. For the files in it, add /*.yaml") from None
     except UnicodeDecodeError as error:
         raise ConfigError(f"{path} isn't UTF-8 text: {error}") from error
     except yaml.YAMLError as error:

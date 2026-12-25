@@ -106,6 +106,16 @@ def test_a_file_that_is_not_utf8_is_explained(tmp_path):
         load_suite(tmp_path)
 
 
+def test_a_folder_of_cases_needs_a_pattern(tmp_path):
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases" / "refunds.yaml").write_text("- {id: a, input: hi}")
+    write(tmp_path, CONFIG.replace("cases.yaml", "cases/*.yaml"))
+    assert [case.id for case in load_suite(tmp_path).cases] == ["a"]
+    write(tmp_path, CONFIG.replace("cases.yaml", "cases"))
+    with pytest.raises(ConfigError, match="is a folder"):
+        load_suite(tmp_path)
+
+
 def test_an_unquoted_number_is_text_to_look_for(tmp_path):
     suite = load_suite(
         write(tmp_path, cases="- {id: a, input: 1, expect: {output: {contains: 30}}}")
@@ -137,9 +147,42 @@ def test_check_warns_when_the_limit_is_too_small_for_the_suite(tmp_path, capsys)
         assert ("rule out a drop of 3 points" in capsys.readouterr().out) == warns
 
 
-def test_the_starter_files_are_valid(tmp_path):
+@pytest.mark.parametrize(
+    ("agent", "code", "message"),
+    [
+        ("{command: python3 agnet.py}", 0, "'agnet.py' in the command doesn't exist"),
+        ("{command: pyhton3 agent.py}", 0, "can't find the program 'pyhton3'"),
+        ("{command: ./run.sh}", 0, "can't find the program './run.sh'"),
+        ("{command: .venv/bin/python agent.py, setup: uv sync}", 0, ""),
+        ("{command: python3 -m shop.agent --url https://a.example/x.py}", 0, ""),
+        ("{command: python3 agent.py, paths: [prompts]}", 2, "agent path 'prompts' doesn't exist"),
+    ],
+)
+def test_check_finds_what_is_missing(tmp_path, capsys, agent, code, message):
+    write(tmp_path, CONFIG.replace("{command: python agent.py}", agent))
+    (tmp_path / "agent.py").touch()
+    assert main(["--project", str(tmp_path), "check"]) == code
+    printed = "".join(capsys.readouterr())
+    assert message in printed
+    assert message or not re.search("doesn't exist|can't find", printed)
+
+
+def test_the_starter_files_work_as_they_are(tmp_path, capsys):
     assert main(["--project", str(tmp_path), "init"]) == 0
+    assert "weighbridge try" in capsys.readouterr().out
     assert load_suite(tmp_path).config.agent.paths == ["."]
+    assert main(["--project", str(tmp_path), "try"]) == 0
+    assert "1 of 1 case passed" in capsys.readouterr().out
+
+
+def test_init_leaves_your_files_alone(tmp_path, capsys):
+    (tmp_path / "agent.py").write_text("mine")
+    main(["--project", str(tmp_path), "init"])
+    assert (tmp_path / "agent.py").read_text() == "mine"
+    assert "has to read" in capsys.readouterr().out
+    (tmp_path / "cases.yaml").unlink()
+    main(["--project", str(tmp_path), "init"])
+    assert "already set up" in capsys.readouterr().out and not (tmp_path / "cases.yaml").exists()
 
 
 def test_the_examples_in_the_reference_are_valid(tmp_path):
