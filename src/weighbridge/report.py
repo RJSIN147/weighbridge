@@ -233,6 +233,15 @@ def _numbers(report: Report) -> list[str]:
     ]
     if report.small_drop:
         lines += ["The new version is slightly worse, but within the limit.", ""]
+    if names := report.unsteady:
+        where = _names(names)
+        if len(names) > 3:
+            where = f"{len(names)} of {report.cases} cases, most of all in {_names(names[:3])}"
+        lines += [
+            f"Runs of the same version disagree in {where}. Steadier cases, or more of them, would"
+            " give a clearer answer.",
+            "",
+        ]
     return lines
 
 

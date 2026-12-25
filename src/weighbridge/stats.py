@@ -14,6 +14,15 @@ from statistics import NormalDist
 _NORMAL = NormalDist()
 
 
+def mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
+
+
+def variance(values: Sequence[float]) -> float:
+    average = mean(values)
+    return sum((value - average) ** 2 for value in values) / (len(values) - 1)
+
+
 def _incomplete_beta(a: float, b: float, x: float) -> float:
     """Regularised incomplete beta function, by Lentz's continued fraction."""
     if x <= 0:

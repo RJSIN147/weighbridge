@@ -16,6 +16,7 @@ from .matching import as_text
 from .protocol import Action
 from .redact import redact_all
 from .runner import SIDES, Collected, Outcome, ScoredRun, Side, Tried, comparison_id
+from .stats import mean, variance
 from .versions import Version
 
 ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged", "first"]
@@ -51,7 +52,7 @@ class CaseChange(BaseModel):
 
     @property
     def change(self) -> float:
-        return _mean(self.candidate_scores) - _mean(self.baseline_scores)
+        return mean(self.candidate_scores) - mean(self.baseline_scores)
 
 
 class FailedCase(BaseModel):
@@ -111,6 +112,8 @@ class Report(BaseModel):
     better: list[str] = []
     # Cases that neither version ever passed, so they can't show a drop.
     hopeless: list[str] = []
+    # Why the scores don't settle it: cases in which runs of the same version disagree.
+    unsteady: list[str] = []
     # What the only version failed, when there is no old one to compare with.
     failing: list[FailedCase] = []
     tools: list[ToolChange] = []
@@ -170,6 +173,7 @@ def build_report(suite: Suite, baseline: Version, candidate: Version, outcome: O
         ),
         better=[c.id for c in changes if c.change > 0 and not c.broke_rule],
         hopeless=[c.id for c in changes if not any(c.baseline_scores + c.candidate_scores)],
+        unsteady=_unsteady(changes) if decision and decision.unclear else [],
         tools=_tool_changes(whole),
         broken_rules=[
             RuleChange(
@@ -310,6 +314,15 @@ def _case_changes(
     return changes
 
 
+def _unsteady(changes: Sequence[CaseChange]) -> list[str]:
+    """Cases in which runs of the same version disagree, the most erratic first."""
+    noise = {
+        c.id: sum(variance(runs) / len(runs) for runs in (c.baseline_scores, c.candidate_scores))
+        for c in changes
+    }
+    return sorted((name for name, much in noise.items() if much), key=lambda name: -noise[name])
+
+
 def _quality(item: ScoredRun) -> tuple[bool, float]:
     """Sorts runs from worst to best. Breaking a critical rule is worse than any score."""
     kept_rules = not any(check.critical and not check.passed for check in item.score.checks)
@@ -349,7 +362,7 @@ def _totals(version: Version, side: Side, runs: Collected) -> SideTotals:
     items = [item for sides in runs.values() for item in sides[side]]
 
     def average(value: Callable[[ScoredRun], float]) -> float:
-        return _mean([value(item) for item in items]) if items else 0.0
+        return mean([value(item) for item in items]) if items else 0.0
 
     return SideTotals(
         label=version.label,
@@ -360,7 +373,3 @@ def _totals(version: Version, side: Side, runs: Collected) -> SideTotals:
         cost_usd=average(lambda item: item.run.result.usage.cost_usd),
         seconds=average(lambda item: item.run.seconds),
     )
-
-
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values)

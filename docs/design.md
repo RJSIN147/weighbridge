@@ -280,7 +280,9 @@ possible.
 ## When a person decides
 
 The report shows the likely range, the cases that changed with both versions'
-runs side by side, changes in tool use, and changes in cost and time.
+runs side by side, changes in tool use, and changes in cost and time. If the runs
+don't settle it, it names the cases in which runs of the same version disagree. Those
+are the ones to improve for a clearer answer next time.
 
 On GitHub the `weighbridge` status stays pending until someone comments:
 

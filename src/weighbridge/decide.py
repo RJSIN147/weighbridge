@@ -12,7 +12,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .stats import chance_of_direction, chance_of_drop, chance_of_more, t_critical, tail_per_look
+from .stats import (
+    chance_of_direction,
+    chance_of_drop,
+    chance_of_more,
+    mean,
+    t_critical,
+    tail_per_look,
+    variance,
+)
 
 # With fewer cases than this, one odd case can swing the result, so the gate
 # may still block but never passes a change by itself.
@@ -54,7 +62,7 @@ class CaseScores:
 
     @property
     def change(self) -> float:
-        return _mean(self.candidate) - _mean(self.baseline)
+        return mean(self.candidate) - mean(self.baseline)
 
     @property
     def is_suspect(self) -> bool:
@@ -108,6 +116,8 @@ class Decision:
     reason: str
     broken_cases: tuple[str, ...] = ()
     small_drop: bool = False
+    # The runs vary too much for a verdict.
+    unclear: bool = False
 
 
 def change_range(cases: Sequence[CaseScores], limits: Limits) -> tuple[float, float, float]:
@@ -122,7 +132,7 @@ def change_range(cases: Sequence[CaseScores], limits: Limits) -> tuple[float, fl
     """
     count = len(cases)
     rounds = min(len(case.candidate) for case in cases)
-    average = _mean([case.change for case in cases])
+    average = mean([case.change for case in cases])
     if count < 2 or rounds < 2:
         return average, -1.0, 1.0
     noise, freedom = _noise([runs for case in cases for runs in (case.baseline, case.candidate)])
@@ -147,7 +157,7 @@ def _noise(groups: Sequence[Sequence[float]]) -> tuple[float, float]:
     The second number is Welch and Satterthwaite's. If only a few cases vary, the
     noise is itself only roughly known, and this makes the range wider for it.
     """
-    parts = [(_variance(runs) / len(runs), len(runs) - 1) for runs in groups]
+    parts = [(variance(runs) / len(runs), len(runs) - 1) for runs in groups]
     total = sum(part for part, _ in parts)
     if not total:
         return 0.0, 0.0
@@ -162,24 +172,25 @@ def decide(
     average, low, high = change_range(list(cases.values()), limits)
     limit = f"{limits.max_drop * 100:g} points"
 
-    def result(verdict: Verdict, reason: str, small_drop: bool = False) -> Decision:
-        return Decision(verdict, average, low, high, reason, (), small_drop)
+    def result(verdict: Verdict, reason: str, **more: bool) -> Decision:
+        return Decision(verdict, average, low, high, reason, (), **more)
 
     if rule := _clearly_more_often(broken_rules, limits):
         return result(Verdict.BLOCK, _broke_clearly(rule))
     if rounds < limits.min_rounds:
         return result(Verdict.CONTINUE, "Not enough rounds yet")
     if low > -limits.max_drop:
-        return result(Verdict.PASS, f"A drop of {limit} or more is ruled out", high < 0)
+        return result(Verdict.PASS, f"A drop of {limit} or more is ruled out", small_drop=high < 0)
     if high < 0 and average <= -limits.max_drop:
         if chance_of_direction([case.change for case in cases.values()]) <= MAX_LUCK_TO_BLOCK:
             return result(Verdict.BLOCK, "The new version is clearly worse, and past the limit")
         return result(Verdict.REVIEW, "The new version is worse, but only in a few cases")
     if rounds < limits.max_rounds and len(cases) > 1:  # one case can't show anything for all
         return result(Verdict.CONTINUE, "Not clear yet")
+    reason = "The runs don't settle it either way"
     if high < 0:
-        return result(Verdict.REVIEW, "The new version is worse, but it may be within the limit")
-    return result(Verdict.REVIEW, "The runs don't settle it either way")
+        reason = "The new version is worse, but it may be within the limit"
+    return result(Verdict.REVIEW, reason, unclear=True)
 
 
 def suspects(
@@ -206,7 +217,7 @@ def settle(
     max_luck = MAX_FALSE_ALARMS / len(cases)
     broken = tuple(name for name, case in cases.items() if case.is_broken(max_luck))
     # A case that already always fails can't show that anything got worse.
-    useful = sum(_mean(case.baseline) > 0 for case in cases.values())
+    useful = sum(mean(case.baseline) > 0 for case in cases.values())
     if broken:
         doubt = f"{len(broken)} case{'s' if len(broken) > 1 else ''} got much worse"
         if decision.verdict == Verdict.PASS:
@@ -221,7 +232,9 @@ def settle(
         doubt += f" it takes at least {MIN_CASES_TO_PASS} to tell"
     else:
         return decision
-    return replace(decision, verdict=Verdict.REVIEW, reason=doubt, broken_cases=broken)
+    return replace(
+        decision, verdict=Verdict.REVIEW, reason=doubt, broken_cases=broken, unclear=False
+    )
 
 
 def _clearly_more_often(rules: Sequence[BrokenRule], limits: Limits) -> BrokenRule | None:
@@ -241,12 +254,3 @@ def _clearly_more_often(rules: Sequence[BrokenRule], limits: Limits) -> BrokenRu
 
 def _broke_clearly(rule: BrokenRule) -> str:
     return f"The new version broke a critical rule clearly more often: {rule}"
-
-
-def _mean(values: Sequence[float]) -> float:
-    return sum(values) / len(values)
-
-
-def _variance(values: Sequence[float]) -> float:
-    average = _mean(values)
-    return sum((value - average) ** 2 for value in values) / (len(values) - 1)

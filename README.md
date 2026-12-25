@@ -137,8 +137,8 @@ scorer:                           # needs the deepeval extra
 ## When it needs a person
 
 The report shows the likely size of the change, and changes in tool use, tokens and time. For each
-case that did worse, it puts the old version's best run next to the new version's worst. Then you
-decide:
+case that did worse, it puts the old version's best run next to the new version's worst. If your agent
+varies too much for a clear answer, it names the cases that vary most. Then you decide:
 
 ```sh
 weighbridge approve 5927cdef52 --reason "Both failures are wording only"

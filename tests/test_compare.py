@@ -280,6 +280,23 @@ def test_show_has_every_case_and_history_the_same_words_as_the_report(project, c
     assert "needs a person" in capsys.readouterr().out
 
 
+def test_an_unclear_result_names_the_cases_that_make_it_so(project, capsys):
+    """Those are what someone can improve, in the cases or in the agent."""
+    now_and_then = {"case-2": {"fails_in": [1, 3]}, "case-5": {"fails_in": [2]}}
+    project.behave("old", cases=now_and_then)
+    project.behave("new", cases={**now_and_then, "case-7": {"fails_in": [3]}})
+    code, report = project.compare()
+    assert (code, report["unsteady"]) == (3, ["case-2", "case-5", "case-7"])
+    text = "Runs of the same version disagree in `case-2`, `case-5` and `case-7`."
+    assert text in capsys.readouterr().out
+    everywhere = {f"case-{i}": {"fails_in": [i % 3 + 1]} for i in range(12)}
+    project.behave("old", cases=everywhere)
+    project.behave("new", cases=everywhere, note="x")
+    assert len(project.compare()[1]["unsteady"]) == 12
+    text = "disagree in 12 of 12 cases, most of all in `case-0`, `case-1` and `case-2`."
+    assert text in capsys.readouterr().out
+
+
 def test_cases_that_did_worse_in_a_pass_are_put_down_to_luck(project, capsys):
     project.add_cases(28)
     project.behave("new", cases={"case-3": {"fails_in": [1]}})
