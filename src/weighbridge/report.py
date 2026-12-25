@@ -62,13 +62,21 @@ def render(
     return "\n".join(lines) + "\n"
 
 
-def render_try(failing: list[FailedCase], total: int, never_called: list[str]) -> str:
+def render_try(
+    failing: list[FailedCase], total: int, never_called: list[str], *, usage_missing: bool = False
+) -> str:
     """What one run per case showed."""
     lines = _tried(failing, len(failing), total)
     if never_called:
         lines += [
             f"No run called {_names(never_called)}, which your rules mention. That's fine for"
             " tools the agent should leave alone. Otherwise, check the spelling.",
+            "",
+        ]
+    if usage_missing:
+        lines += [
+            "The agent doesn't report its `usage`, so the budget counts each run as one request"
+            " without any tokens.",
             "",
         ]
     return "\n".join(lines)

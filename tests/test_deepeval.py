@@ -4,9 +4,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from weighbridge.budget import TryLater
 from weighbridge.config import Case, ConfigError, DeepEvalScorer
 from weighbridge.protocol import AgentResult
-from weighbridge.scorers import ScorerUnavailable
 from weighbridge.scorers.deepeval import deepeval_scorer
 
 pytest.importorskip("deepeval")
@@ -76,14 +76,14 @@ def test_pass_at_turns_the_score_into_pass_or_fail(judge):
 
 def test_a_busy_judge_is_not_a_bad_score(judge):
     judge["status"], judge["headers"] = 429, {"retry-after": "7"}
-    with pytest.raises(ScorerUnavailable) as error:
+    with pytest.raises(TryLater) as error:
         score(judge)
-    assert error.value.retry_after == 7
+    assert error.value.after == 7
 
 
 def test_a_judge_that_talks_nonsense_is_not_a_bad_score(judge):
     judge["content"] = "I think it is quite good"
-    with pytest.raises(ScorerUnavailable, match="valid JSON"):
+    with pytest.raises(TryLater, match="valid JSON"):
         score(judge)
 
 

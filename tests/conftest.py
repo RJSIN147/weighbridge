@@ -113,7 +113,8 @@ def git(folder, *args):
 
 
 @pytest.fixture
-def project(tmp_path):
+def project(tmp_path, monkeypatch):
+    monkeypatch.setattr("weighbridge.budget.MINUTE", 0.5)  # so that waits are short
     return Project(tmp_path)
 
 

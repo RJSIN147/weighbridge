@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..budget import TryLater
 from ..config import Case, CommandScorer, ConfigError
 from ..process import ProcessGroup
 from ..protocol import AgentResult
-from . import ScoreFunction, ScorerUnavailable
+from . import ScoreFunction
 
 
 def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup) -> ScoreFunction:
@@ -26,7 +27,7 @@ def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup)
         except OSError as error:
             raise ConfigError(f"can't start the scorer: {error}") from error
         if done.timed_out:
-            raise ScorerUnavailable(f"the scorer took over {settings.timeout_seconds:g}s")
+            raise TryLater(f"the scorer took over {settings.timeout_seconds:g}s")
         if done.code:
             raise ConfigError(
                 f"the scorer failed on case {case.id}:\n{done.stderr.strip()[-2000:]}"

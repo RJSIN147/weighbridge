@@ -9,16 +9,8 @@ from ..config import Case, CommandScorer, Suite
 from ..process import ProcessGroup
 from ..protocol import AgentResult
 
-# Returns a score from 0 to 1, and the reason for it.
+# Returns a score from 0 to 1 and the reason for it. Raises TryLater if it can't answer now.
 ScoreFunction = Callable[[Case, AgentResult], tuple[float, str]]
-
-
-class ScorerUnavailable(Exception):
-    """The scorer can't answer now, but might later."""
-
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
 
 
 def build_scorer(suite: Suite, processes: ProcessGroup) -> ScoreFunction | None:

@@ -38,7 +38,6 @@ budget:                        # your provider's limits; leave out what it doesn
 
 runner:
   concurrency: 4               # how many runs at the same time
-  retries: 3                   # for provider errors that don't say how long to wait
   max_wait_seconds: 120        # pause rather than wait longer than this
   reuse_days: 7                # how long saved runs stay good
 
@@ -46,7 +45,9 @@ github:
   allow_author_decision: false # true if you work alone, so you can decide on your own changes
 ```
 
-The budget needs `usage` in your agent's answers. Without it, the gate can't see what a run used.
+The gate learns what a run costs from the `usage` in your agent's answers. Without that, each run
+counts as one request. Without a `budget`, runs only slow down after the provider has refused some,
+which can take two to four times as long.
 
 ## cases.yaml
 

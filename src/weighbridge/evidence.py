@@ -251,6 +251,12 @@ def tools_never_called(suite: Suite, tried: Tried) -> list[str]:
     return sorted(_tools_in_rules(suite) - called)
 
 
+def usage_missing(suite: Suite, tried: Tried) -> bool:
+    """The budget needs to know what a run uses, but no run said it."""
+    used = [item.run.result.usage for item in tried.runs.values()]
+    return suite.config.budget.is_set and not any(usage.requests or usage.tokens for usage in used)
+
+
 def _unchecked_tools(suite: Suite, runs: Collected) -> list[str]:
     """Tools that rules are about, which the new version seems to have replaced.
 

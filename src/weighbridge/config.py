@@ -215,10 +215,13 @@ class BudgetConfig(Strict):
     tokens_per_minute: int | None = Field(default=None, gt=0)
     tokens_per_day: int | None = Field(default=None, gt=0)
 
+    @property
+    def is_set(self) -> bool:
+        return any(limit is not None for _, limit in self)
+
 
 class RunnerConfig(Strict):
     concurrency: int = Field(default=4, ge=1, le=64)
-    retries: int = Field(default=3, ge=0)
     max_wait_seconds: float = Field(default=120, ge=0)
     reuse_days: float = Field(default=7, ge=0)
 

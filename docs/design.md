@@ -86,9 +86,8 @@ each version keeps its own dependencies, and a crash can't take the gate down.
 
 If the provider is down or over its limit, the agent says so:
 `{"error": {"message": "...", "retryable": true, "retry_after": 30}}`. That is
-retried and never counts as a wrong answer. When `retry_after` is given, every
-worker waits, not only the one that was refused. Any other crash or a timeout scores
-0, because a change that makes the agent crash is a regression.
+retried and never counts as a wrong answer. Any other crash or a timeout scores 0,
+because a change that makes the agent crash is a regression.
 
 Not every agent reports such trouble properly. So after three failed runs in a
 row, the gate runs the old version once more on a case it has already handled. If
@@ -237,6 +236,18 @@ per model, so the runner treats calls as the scarce resource.
 - Saved runs expire after 7 days, because hosted models change.
 - The runner paces itself to the configured limits per minute and per day. If
   the wait is too long, it saves, prints when to continue and exits.
+
+What a run costs is only known when it ends. So the first run goes alone, and later ones
+count as an average run until they end. After a refusal, every worker waits. Then one goes
+first again, and each run that gets through lets one more start. The waits grow from a
+quarter of a second to a minute, and the comparison pauses if nothing gets through for
+`max_wait_seconds`.
+
+This came from a simulation of an agent that makes five requests per run, on a limit of ten
+per minute. Four runs used to start together and use up the limit, and all four were refused
+halfway, every time. Repeating the comparison didn't help: after nine minutes and 454
+requests, no run had finished. Now the 16 runs take 8.3 minutes, where 7 is the least
+possible.
 
 ## When a person decides
 

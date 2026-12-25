@@ -20,7 +20,14 @@ from . import __version__
 from .budget import Paused
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
 from .decide import MIN_CASES_TO_PASS, Decision, Verdict, can_pass
-from .evidence import Report, build_report, failed_cases, skipped_report, tools_never_called
+from .evidence import (
+    Report,
+    build_report,
+    failed_cases,
+    skipped_report,
+    tools_never_called,
+    usage_missing,
+)
 from .redact import redact
 from .report import for_terminal, points, render, render_try
 from .runner import Comparison, NothingWorks, Tried
@@ -195,8 +202,13 @@ def _try(args: argparse.Namespace) -> int:
     except Paused as paused:
         print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
         return EXIT_CODES["paused"]
-    failing, never_called = failed_cases(suite, tried), tools_never_called(suite, tried)
-    print(for_terminal(render_try(failing, len(suite.cases), never_called)))
+    text = render_try(
+        failed_cases(suite, tried),
+        len(suite.cases),
+        tools_never_called(suite, tried),
+        usage_missing=usage_missing(suite, tried),
+    )
+    print(for_terminal(text))
     return 0
 
 

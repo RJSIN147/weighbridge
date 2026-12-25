@@ -11,10 +11,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from ..budget import TryLater
 from ..config import Case, ConfigError, DeepEvalScorer
 from ..matching import as_text
 from ..protocol import AgentResult
-from . import ScoreFunction, ScorerUnavailable
+from . import ScoreFunction
 
 
 def deepeval_scorer(settings: DeepEvalScorer) -> ScoreFunction:
@@ -67,7 +68,7 @@ def deepeval_scorer(settings: DeepEvalScorer) -> ScoreFunction:
             try:
                 metric.measure(test_case, _show_indicator=False)
             except ValueError as error:
-                raise ScorerUnavailable("the judge's answer wasn't valid JSON") from error
+                raise TryLater("the judge's answer wasn't valid JSON") from error
             values.append(float(metric.score))
             reasons.append(f"{wanted.name} {metric.score:.2f}: {metric.reason}")
         if settings.pass_at is not None:
@@ -101,10 +102,10 @@ def _ask(settings: DeepEvalScorer, key: str, prompt: str, *, as_json: bool) -> s
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")[:300]
         if error.code == 429 or error.code >= 500:
-            raise ScorerUnavailable(f"HTTP {error.code}: {detail}", _seconds(error)) from error
+            raise TryLater(f"the judge: HTTP {error.code}: {detail}", _seconds(error)) from error
         raise ConfigError(f"the DeepEval judge refused, HTTP {error.code}: {detail}") from error
     except OSError as error:
-        raise ScorerUnavailable(str(error)) from error
+        raise TryLater(f"the judge can't be reached: {error}") from error
     return str(reply["choices"][0]["message"]["content"])
 
 

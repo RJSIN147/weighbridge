@@ -52,7 +52,7 @@ print(
                 "token": "GITHUB_TOKEN" in os.environ,
                 "files": sorted(p.name for p in workdir.iterdir()),
             },
-            "usage": {"requests": 1, "input_tokens": 80, "output_tokens": 20},
+            "usage": plan.get("usage", {"requests": 1, "input_tokens": 80, "output_tokens": 20}),
         }
     )
 )

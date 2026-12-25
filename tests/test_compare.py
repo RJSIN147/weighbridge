@@ -86,6 +86,16 @@ def test_try_runs_every_case_once_and_a_comparison_reuses_it(project, capsys):
     assert len([call for call in project.calls("old") if call.endswith(" 1")]) == 12
 
 
+def test_try_says_when_the_budget_cannot_see_what_a_run_uses(project, capsys):
+    project.config["budget"] = {"requests_per_day": 100}
+    project.save()
+    assert project.run("try", "old") == 0
+    assert "usage" not in capsys.readouterr().out
+    project.behave("new", usage=None)
+    assert project.run("try", "new") == 0
+    assert "The agent doesn't report its `usage`" in capsys.readouterr().out
+
+
 def test_try_says_what_is_wrong_with_an_agent_that_never_works(project, capsys):
     project.behave("old", crash=True)
     assert project.run("try", "old") == 2
@@ -223,10 +233,10 @@ def test_a_change_cannot_rewrite_its_own_exam(project):
 
 
 def test_a_short_outage_is_retried_and_not_counted(project):
-    project.behave("new", outages=1, retry_after=0.01)
+    project.behave("new", outages=2, retry_after=0.01)
     code, report = project.compare()
     assert (code, report["candidate"]["crashes"]) == (0, 0)
-    assert len(project.calls("new")) == 72
+    assert len(project.calls("new")) == 3 * 36
 
 
 def test_provider_errors_do_not_reveal_the_account(project, capsys):
@@ -234,11 +244,6 @@ def test_provider_errors_do_not_reveal_the_account(project, capsys):
     project.behave("new", outages=1, retry_after=9999, message=message)
     assert project.compare()[0] == 75
     assert "01abcdef" not in capsys.readouterr().out
-
-
-def test_being_told_to_wait_many_times_does_not_use_up_retries(project):
-    project.behave("new", outages=6, retry_after=0.01)
-    assert project.compare()[0] == 0
 
 
 def test_breaking_a_critical_rule_once_gets_a_closer_look_then_a_person(project, capsys):
