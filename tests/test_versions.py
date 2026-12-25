@@ -1,9 +1,12 @@
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import git
+
+from weighbridge.versions import resolve
 
 
 def test_git_refs_and_an_agent_that_writes_ignored_files(repo):
@@ -52,6 +55,22 @@ def test_what_an_agent_does_to_its_checkout_is_not_part_of_the_commit(repo):
     (repo.checkout / "notes.txt").write_text("written by the agent")
     code, report = repo.compare()
     assert (code, report["fresh_runs"]) == (0, 0)
+
+
+def test_only_the_checkouts_used_last_are_kept(repo):
+    commits = []
+    for number in range(7):
+        repo.behave(".", note=number)
+        repo.commit(str(number))
+        commits.append(git(repo.root, "rev-parse", "HEAD"))
+    checkouts = repo.root.resolve() / ".weighbridge" / "versions"
+    for commit in [*commits[:5], commits[0], *commits[5:]]:
+        assert resolve(commit, repo.root).root == repo.root / ".weighbridge" / "versions" / commit
+        (checkouts / commit / "notes.txt").write_text("written by the agent")
+    kept = {commits[0], *commits[3:]}
+    assert {folder.name for folder in checkouts.iterdir()} == kept
+    listed = git(repo.root, "worktree", "list", "--porcelain")
+    assert {Path(line[9:]).name for line in listed.splitlines() if ".weighbridge" in line} == kept
 
 
 def test_a_ref_goes_before_a_folder_with_its_name(repo):

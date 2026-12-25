@@ -51,9 +51,12 @@ with those runs already done.
 ## Versions
 
 A version is a git ref or a folder. A ref is checked out into `.weighbridge/versions`, so
-your working copy stays as it is. Two versions are the same agent if their files, their
-commands and the variables in `agent.env` are. This decides whether there is anything to
-compare, and which saved runs still count, so the gate has to know exactly which files ran:
+your working copy stays as it is. Only the five checkouts used last are kept, because each
+is a copy of the whole repository.
+
+Two versions are the same agent if their files, their commands and the variables in
+`agent.env` are. This decides whether there is anything to compare, and which saved runs
+still count, so the gate has to know exactly which files ran:
 
 - A checkout is put right before every comparison. An interrupted one used to look like
   an old version without an agent, and then any change passed.

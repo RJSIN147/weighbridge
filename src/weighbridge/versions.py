@@ -16,6 +16,7 @@ from .process import child_env, run_git
 
 DATA_FOLDER = ".weighbridge"
 NO_AGENT = "none"
+KEEP_CHECKOUTS = 5
 
 
 class NoConfig(ConfigError):
@@ -197,13 +198,23 @@ def _checkout(commit: str, project: Path) -> Path:
     """Check a commit out inside the data folder, leaving the working copy alone."""
     target = data_folder(project) / "versions" / commit
     inside = target / _git("rev-parse", "--show-prefix", cwd=project)
-    if (target / ".git").exists():
-        # An agent may have changed its files, and an interrupted checkout lacks some. Both
-        # paths are given, so that git can't mistake the project itself for the checkout.
-        paths = [f"--git-dir={target / '.git'}", f"--work-tree={target}"]
-        if run_git([*paths, "checkout", "--force", "--detach", commit], target).returncode == 0:
-            return inside
-    shutil.rmtree(target, ignore_errors=True)
-    # Forced twice, because git keeps the place of an interrupted checkout locked.
-    _git("worktree", "add", "--detach", "--force", "--force", str(target), commit, cwd=project)
+    if not _restore(target, commit):
+        shutil.rmtree(target, ignore_errors=True)
+        # Forced twice, because git keeps the place of an interrupted checkout locked.
+        _git("worktree", "add", "--detach", "--force", "--force", str(target), commit, cwd=project)
+    os.utime(target)
+    # Each one is a copy of the whole repository, often with its own dependencies.
+    by_age = sorted(target.parent.iterdir(), key=lambda folder: folder.stat().st_mtime)
+    for unused in by_age[:-KEEP_CHECKOUTS]:
+        run_git(["worktree", "remove", "--force", "--force", str(unused)], project)
     return inside
+
+
+def _restore(target: Path, commit: str) -> bool:
+    """Undo what an agent did to an earlier checkout, or what an interruption left undone."""
+    if not (target / ".git").exists():
+        return False
+    # Both paths are given, so that git can't mistake the project itself for the checkout.
+    paths = [f"--git-dir={target / '.git'}", f"--work-tree={target}"]
+    done = run_git([*paths, "checkout", "--force", "--detach", commit], target)
+    return done.returncode == 0
