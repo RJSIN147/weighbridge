@@ -60,8 +60,9 @@ still count, so the gate has to know exactly which files ran:
 
 - A checkout is put right before every comparison. An interrupted one used to look like
   an old version without an agent, and then any change passed.
-- If the agent's files change while it runs, the comparison stops. Runs of the new files
-  would otherwise be saved as runs of the old ones, and count in later comparisons too.
+- If the agent's files, a fixture or the scorer change while they are in use, the
+  comparison stops. Runs of the new files would otherwise be saved as runs of the old
+  ones, and count in later comparisons too.
 - A link counts for what it points to. A repository inside the agent's folder, such as a
   submodule, counts for its commit and for anything in it that isn't committed.
 - Both versions get the same environment, so a variable can't differ between them. A `.env`

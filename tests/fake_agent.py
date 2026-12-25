@@ -20,6 +20,8 @@ with calls.open("a") as log:
 if len(calls.read_text().splitlines()) > int(os.environ.get("NETWORK_DIES_AFTER", 10**9)):
     print(json.dumps({"error": {"message": "HTTP 403: check your network settings"}}))
     sys.exit()
+while plan.get("wait_for") and not (here / plan["wait_for"]).exists():
+    time.sleep(0.02)
 if plan.get("sleep"):
     time.sleep(plan["sleep"])
 if plan.get("crash"):

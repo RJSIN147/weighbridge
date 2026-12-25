@@ -291,16 +291,23 @@ class Suite(BaseModel):
 
     @cached_property
     def _scorer(self) -> dict[str, Any] | None:
+        return self._read_scorer()
+
+    def _read_scorer(self) -> dict[str, Any] | None:
         """The scorer's settings and files, because editing those has to rescore the runs."""
         scorer = self.config.scorer
         if not isinstance(scorer, CommandScorer):
             return scorer.model_dump() if scorer else None
         paths = files_named_in(scorer.command, self.root)
-        for name in scorer.paths:
-            paths[name] = self.root / name
-            if not paths[name].exists():
-                raise ConfigError(f"scorer path {name!r} doesn't exist in {self.root}")
+        paths |= {name: self.root / name for name in scorer.paths}
         return {**scorer.model_dump(), "files": {n: hash_tree(path) for n, path in paths.items()}}
+
+    def check_scorer_unedited(self) -> None:
+        """Fail if its files changed after the first run was scored."""
+        if self._read_scorer() != self._scorer:
+            raise ConfigError(
+                "the scorer changed while it was running. Run this again to use the new files"
+            )
 
     def grading_hash(self) -> str:
         """Changes when a pull request edits how it is judged."""
@@ -410,6 +417,9 @@ def load_suite(root: Path) -> Suite:
                     raise _explain(path, error, f"case {label}: ") from error
     if not cases:
         raise ConfigError("there are no cases to run")
+    for name in config.scorer.paths if isinstance(config.scorer, CommandScorer) else ():
+        if not (root / name).exists():
+            raise ConfigError(f"scorer path {name!r} doesn't exist in {root}")
     seen: set[str] = set()
     for case in cases:
         if case.id in seen:

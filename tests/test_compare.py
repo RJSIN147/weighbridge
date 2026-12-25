@@ -483,6 +483,25 @@ def test_what_another_version_of_the_tool_judged_is_judged_again(project):
     assert (code, report["baseline"]["score"], report["fresh_runs"]) == (0, 1, 24)
 
 
+def test_a_fixture_edited_during_a_run_stops_it(project):
+    fixture = project.root / "old" / "start"
+    fixture.mkdir()
+    (fixture / "given.txt").write_text("one")
+    project.cases = [{**project.cases[0], "fixture": "start"}]
+    project.save("old")
+    project.behave("old", wait_for="edited")
+    process = project.start("try", "old")
+    while not project.calls("old"):
+        time.sleep(0.02)
+    (fixture / "given.txt").write_text("two")
+    (project.root / "old" / "edited").touch()
+    _, stderr = process.communicate(timeout=15)
+    assert process.returncode == 2
+    assert "the fixture of case" in stderr and "changed while it was running" in stderr
+    assert project.run("try", "old") == 0
+    assert len(project.calls("old")) == 2
+
+
 def test_checking_another_file_needs_new_runs(project):
     project.behave("new", note="x")
     assert project.compare()[0] == 0
@@ -551,6 +570,58 @@ def test_editing_a_file_the_scorer_reads_scores_again(project):
     (folder / "strictness.txt").write_text("0.5")
     _, report = project.compare()
     assert (report["candidate"]["score"], report["fresh_runs"]) == (0.5, 0)
+
+
+def test_a_scorer_edited_while_it_runs_stops_the_comparison(project):
+    folder = project.root / "old"
+    (folder / "score.py").write_text(
+        "import pathlib, time\n"
+        "pathlib.Path('scoring.log').touch()\n"
+        "while not pathlib.Path('edited').exists():\n"
+        "    time.sleep(0.02)\n"
+        "print('{\"score\": ' + open('strictness.txt').read() + '}')\n"
+    )
+    (folder / "strictness.txt").write_text("1")
+    command = f"{sys.executable} score.py"
+    project.config["scorer"] = {"type": "command", "command": command, "paths": ["strictness.txt"]}
+    project.save("old")
+    process = project.start("try", "old")
+    while not (folder / "scoring.log").exists():
+        time.sleep(0.02)
+    (folder / "strictness.txt").write_text("0")
+    (folder / "edited").touch()
+    _, stderr = process.communicate(timeout=20)
+    assert process.returncode == 2 and "the scorer changed while it was running" in stderr
+    (folder / "strictness.txt").write_text("1")
+    project.behave("new", note="x")
+    code, report = project.compare()
+    assert (code, report["baseline"]["score"]) == (0, 1)
+
+
+def test_a_slow_scorer_gets_another_try(project):
+    folder = project.root / "old"
+    (folder / "score.py").write_text(
+        "import pathlib, time\n"
+        "tries = pathlib.Path('tries.log')\n"
+        "tries.open('a').write('x')\n"
+        "time.sleep(0 if len(tries.read_text()) > 8 else 5)\n"
+        "print('{\"score\": 1}')\n"
+    )
+    command = f"{sys.executable} score.py"
+    project.config["scorer"] = {"type": "command", "command": command, "timeout_seconds": 1}
+    project.save("old")
+    project.behave("new", note="x")
+    assert project.compare()[0] == 0
+
+
+def test_a_missing_scorer_file_is_noticed_before_any_run(project, capsys):
+    command = f"{sys.executable} score.py"
+    project.config["scorer"] = {"type": "command", "command": command, "paths": ["rubric.md"]}
+    project.save()
+    project.behave("new", note="x")
+    assert project.compare()[0] == 2
+    assert "scorer path 'rubric.md' doesn't exist" in capsys.readouterr().err
+    assert project.calls("old") == []
 
 
 def test_agent_output_cannot_format_the_report_or_leak_secrets(project, capsys, monkeypatch):

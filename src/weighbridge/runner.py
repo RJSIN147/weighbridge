@@ -294,9 +294,11 @@ class Comparison:
         return None  # It has never worked, which `_check_baseline_works` reports.
 
     def _run_until_saved(self, side: Side, case: Case, number: int) -> tuple[RunKey, RunStatus]:
+        key = self._key(side, case, number)
         status, result, problem, files, seconds = self._run_with_patience(side, case, number)
         check_unedited(self._versions[side])
-        key = self._key(side, case, number)
+        if self._key(side, case, number) != key:
+            raise _fixture_changed(case)
         self._store.save_run(key, status, result, files=files, problem=problem, seconds=seconds)
         return key, status
 
@@ -382,7 +384,8 @@ class Comparison:
 
     def _score(self, case: Case, side: Side, number: int) -> ScoredRun:
         run = self._store.find_run(self._key(side, case, number))
-        assert run is not None
+        if run is None:
+            raise _fixture_changed(case)
         scoring = self._suite.scoring_hash(case)
         score = self._store.find_score(run.id, scoring)
         if score is None:
@@ -403,7 +406,15 @@ class Comparison:
         if scorer is None:
             return Score(1.0, checks, "")
         value, reason = self._judge_pacer.run(lambda: (scorer(case, run.result), Usage()))
+        self._suite.check_scorer_unedited()
         return Score(value, checks, reason)
+
+
+def _fixture_changed(case: Case) -> ConfigError:
+    return ConfigError(
+        f"the fixture of case {case.id} changed while it was running."
+        " Run this again to use the new files"
+    )
 
 
 def _scores(collected: Collected) -> dict[str, CaseScores]:

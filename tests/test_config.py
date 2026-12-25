@@ -146,6 +146,7 @@ def test_the_examples_in_the_reference_are_valid(tmp_path):
     text = (Path(__file__).parents[1] / "docs" / "reference.md").read_text()
     config, cases, *scorers = re.findall(r"```yaml\n(.*?)```", text, re.S)
     (tmp_path / "shop").mkdir()
+    (tmp_path / "rubric.md").touch()
     assert len(scorers) == 2
     for scorer in ["", *scorers]:
         suite = load_suite(write(tmp_path, config + scorer, cases))
@@ -173,3 +174,14 @@ def test_hashes_change_only_for_what_matters(tmp_path):
     assert before.input_hash(a) == after.input_hash(b)
     assert before.scoring_hash(a) != after.scoring_hash(b)
     assert before.grading_hash() != after.grading_hash()
+
+
+def test_every_file_in_a_fixture_counts(tmp_path):
+    """Even those that aren't part of an agent, such as a .env."""
+    (tmp_path / "shop" / "__pycache__").mkdir(parents=True)
+    suite = load_suite(write(tmp_path, cases="- {id: a, input: hi, fixture: shop}\n"))
+    seen = {suite.input_hash(suite.cases[0])}
+    for name in (".env", "__pycache__/x", "stock.txt"):
+        (tmp_path / "shop" / name).write_text("x")
+        seen.add(suite.input_hash(suite.cases[0]))
+    assert len(seen) == 4
