@@ -17,6 +17,10 @@ from .protocol import AgentResult
 
 RunStatus = Literal["ok", "crash", "timeout"]
 
+# Raise this when the same run would now be judged differently, for example after a change in
+# checks.py, matching.py or protocol.py. What was judged before is then judged again.
+JUDGING = 2
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
@@ -105,6 +109,11 @@ class Store:
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(SCHEMA)
+        if self._rows("PRAGMA user_version")[0][0] != JUDGING:
+            with self._write() as db:
+                db.execute("DELETE FROM scores")
+                db.execute("DELETE FROM runs WHERE status != 'ok'")
+                db.execute(f"PRAGMA user_version = {JUDGING}")
 
     def close(self) -> None:
         with self._lock:

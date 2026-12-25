@@ -463,6 +463,26 @@ def test_another_time_limit_repeats_only_the_runs_it_would_change(project):
     assert {call.split()[0] for call in repeated if call.endswith(" 1")} == {"case-1"}
 
 
+def test_a_lower_time_limit_repeats_the_runs_that_took_longer(project):
+    project.behave("new", cases={"case-1": {"sleep": 1.3}})
+    assert project.compare()[1]["candidate"]["crashes"] == 0
+    project.config["agent"]["timeout_seconds"] = 1
+    project.save()
+    assert project.compare()[1]["candidate"]["crashes"] >= 2
+
+
+def test_what_another_version_of_the_tool_judged_is_judged_again(project):
+    """Its rules may have been others, and a mix of both says nothing."""
+    project.behave("new", note="x")
+    project.compare()
+    with sqlite3.connect(project.root / ".weighbridge" / "weighbridge.db") as database:
+        database.execute("UPDATE scores SET score = 0")
+        database.execute("UPDATE runs SET status = 'crash' WHERE slot = '1'")
+        database.execute("PRAGMA user_version = 1")
+    code, report = project.compare()
+    assert (code, report["baseline"]["score"], report["fresh_runs"]) == (0, 1, 24)
+
+
 def test_checking_another_file_needs_new_runs(project):
     project.behave("new", note="x")
     assert project.compare()[0] == 0

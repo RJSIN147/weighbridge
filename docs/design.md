@@ -252,6 +252,8 @@ per model, so the runner treats calls as the scarce resource.
   pressing the button again.
 - Saved runs expire after 7 days, because hosted models change. After 30 days they are
   deleted.
+- A new version of the gate that checks answers differently scores the saved runs again.
+  Old and new scores side by side would look like a change in the agent.
 - The runner paces itself to the configured limits per minute and per day. If
   the wait is too long, it saves, prints when to continue and exits.
 
