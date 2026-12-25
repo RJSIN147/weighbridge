@@ -50,6 +50,11 @@ def test_loads_a_small_project(tmp_path):
         (CONFIG, "- {id: a, input: 1, expect: {output: {equals: {$is: 1}}}}", "condition '\\$is'"),
         (CONFIG, "- {id: a, input: 1, expect: {output: {fields: {n: {$is: 1}}}}}", "'\\$is'"),
         (CONFIG, "- {id: a, input: 1, expect: {state: {n: {$is: 1}}}}", "'\\$is'"),
+        # Without anything after them, these would quietly check or limit nothing.
+        (CONFIG + "budget:\n", "- {id: a, input: 1}", "'budget' is empty"),
+        (CONFIG, "- {id: a, input: 1, expect: {state: }}", "'state' is empty"),
+        (CONFIG, "- {id: a, input: 1, expect: {output: {equals: null}}}", "'equals' is empty"),
+        (CONFIG, "- {id: a, input: 1, rules: [{never: x, unless_before: }]}", "'unless_before' is"),
     ],
 )
 def test_mistakes_are_explained(tmp_path, config, cases, message):
@@ -57,11 +62,41 @@ def test_mistakes_are_explained(tmp_path, config, cases, message):
         load_suite(write(tmp_path, config, cases))
 
 
-def test_yaml_is_read_like_json(tmp_path):
-    cases = "- {id: a, input: {today: 2026-03-20, at: 12:30, on: yes, 1: no, paid: true, n: 1.5}}"
+@pytest.mark.parametrize("text", ["2026-03-20", "12:30", "yes", "No", "off", "=", "<<", "1.2.3"])
+def test_only_what_json_knows_is_more_than_text(tmp_path, text):
+    [case] = load_suite(write(tmp_path, cases=f"- {{id: a, input: [{text}]}}")).cases
+    assert case.input == [text]
+
+
+@pytest.mark.parametrize(
+    "text", ["02134", "010", "-01", "0x1F", "0o7", "1_000", "+4930", "1.", ".inf"]
+)
+def test_a_code_that_looks_a_bit_like_a_number_stays_text(tmp_path, text):
+    [case] = load_suite(write(tmp_path, cases=f"- {{id: a, input: [{text}]}}")).cases
+    assert case.input == [text]
+
+
+def test_values_that_json_knows(tmp_path):
+    cases = "- {id: a, input: [0, -12, 1.50, .5, 1e3, 2.5E-1, true, False, null, ~, '7', !!str 8]}"
     [case] = load_suite(write(tmp_path, cases=cases)).cases
-    expected = {"today": "2026-03-20", "at": "12:30", "on": "yes", "1": "no", "paid": True}
-    assert case.input == {**expected, "n": 1.5}
+    assert case.input == [0, -12, 1.5, 0.5, 1000.0, 0.25, True, False, None, None, "7", "8"]
+    assert [type(value) for value in case.input[:3]] == [int, int, float]
+
+
+def test_names_are_text_and_anchors_work(tmp_path):
+    cases = """
+- {id: a, input: {1: x, yes: y, 2026-01-31: z}, expect: &same {state: {refunds: []}}}
+- {id: b, input: x, expect: {<<: *same, output: {contains: 30}}}
+"""
+    a, b = load_suite(write(tmp_path, cases=cases)).cases
+    assert a.input == {"1": "x", "yes": "y", "2026-01-31": "z"}
+    assert b.expect.state == {"refunds": []} and b.expect.output.contains == ["30"]
+
+
+def test_null_can_be_an_input_and_can_be_expected(tmp_path):
+    cases = "- {id: a, input: null, expect: {output: {equals: {$in: [null]}, fields: {n: null}}}}"
+    [case] = load_suite(write(tmp_path, cases=cases)).cases
+    assert case.input is None and case.expect.output.fields == {"n": None}
 
 
 def test_a_file_that_is_not_utf8_is_explained(tmp_path):

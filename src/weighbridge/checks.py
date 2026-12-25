@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
-from .config import Case, Expect, OutputCheck, Rule, ToolMatch
+from .config import Case, Expect, OutputCheck, Rule, TextCheck, ToolMatch
 from .matching import as_text, matches
 from .protocol import Action, AgentResult
 
@@ -51,38 +53,49 @@ def _check_expected(
         checks.append(Check(name="end state", passed=passed, detail=detail))
     for name, wanted in expect.files.items():
         content = files.get(name)
-        problem = ""
-        if wanted.exists != (content is not None):
-            problem = "is missing" if wanted.exists else "shouldn't exist"
-        elif content is not None:
-            if wanted.equals is not None and content != wanted.equals:
-                problem = "has the wrong content"
-            elif wanted.contains is not None and wanted.contains not in content:
-                problem = f"doesn't contain {wanted.contains!r}"
-        checks.append(Check(name=f"file {name}", passed=not problem, detail=problem))
+        right = wanted.exists == (content is not None)
+        problem = "" if right else "is missing" if wanted.exists else "shouldn't exist"
+        checks.append(Check(name=f"file {name}", passed=right, detail=problem))
+        if content is not None and wanted.exists:
+            if wanted.equals is not None:
+                checks.append(_check_equal(f"file {name}", wanted.equals, content))
+            checks += _check_text(f"file {name}", wanted, content)
     return checks
 
 
 def _check_output(wanted: OutputCheck, output: Any) -> list[Check]:
     checks = []
-    text = as_text(output)
-
-    def add(name: str, passed: bool) -> None:
-        checks.append(
-            Check(name=name, passed=passed, detail="" if passed else f"got {_short(text)}")
-        )
-
     if wanted.equals is not None:
-        add(f"output equals {_short(wanted.equals)}", matches(wanted.equals, output))
+        checks.append(_check_equal("output", wanted.equals, output))
     if wanted.fields is not None:
-        add(f"output has {_short(wanted.fields)}", matches(wanted.fields, output))
-    for part in wanted.contains:
-        add(f"output contains {part!r}", part.casefold() in text.casefold())
-    for part in wanted.not_contains:
-        add(f"output doesn't contain {part!r}", part.casefold() not in text.casefold())
+        passed = matches(wanted.fields, output)
+        checks.append(_check(f"output has {_short(wanted.fields)}", passed, output))
+    return checks + _check_text("output", wanted, "" if output is None else as_text(output))
+
+
+def _check_equal(what: str, wanted: Any, got: Any) -> Check:
+    # As JSON, because 5 and "5" aren't equal, and neither are "a" and "a\n".
+    passed = matches(wanted, got)
+    return _check(f"{what} equals {_short(_json(wanted))}", passed, _json(got))
+
+
+def _check_text(what: str, wanted: TextCheck, text: str) -> list[Check]:
+    def has(part: str) -> bool:
+        return part.casefold() in text.casefold()
+
+    found = [(f"contains {part!r}", has(part)) for part in wanted.contains]
+    found += [(f"doesn't contain {part!r}", not has(part)) for part in wanted.not_contains]
     if wanted.matches is not None:
-        add(f"output matches {wanted.matches!r}", matches({"$matches": wanted.matches}, output))
-    return checks
+        found.append((f"matches {wanted.matches!r}", bool(re.search(wanted.matches, text))))
+    return [_check(f"{what} {name}", passed, text) for name, passed in found]
+
+
+def _check(name: str, passed: bool, got: Any) -> Check:
+    return Check(name=name, passed=passed, detail="" if passed else f"got {_short(got)}")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def check_rule(rule: Rule, actions: Sequence[Action]) -> Check:
@@ -158,5 +171,5 @@ def _hits(tool: str, args: dict[str, Any], actions: Sequence[Action]) -> list[in
 
 
 def _short(value: Any, limit: int = 160) -> str:
-    text = as_text(value)
+    text = as_text(value) or "nothing"
     return text if len(text) <= limit else text[: limit - 1] + "…"

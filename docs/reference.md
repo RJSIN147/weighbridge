@@ -3,8 +3,10 @@
 Only `version`, `agent.command` and `cases` are required. `weighbridge check` tells you about
 mistakes without running anything.
 
-Both files are read the way JSON is: dates, times such as 12:30, and words such as yes and no stay
-text. Commands don't run in a shell. If yours needs `&&`, `~` or `$HOME`, put it in `sh -c '...'`.
+Both files are read the way JSON is: dates, times such as 12:30, codes such as 02134, and words such
+as yes and no stay text. A name with nothing after it is a mistake.
+
+Commands don't run in a shell. If yours needs `&&`, `~` or `$HOME`, put it in `sh -c '...'`.
 
 ## weighbridge.yaml
 
@@ -63,7 +65,7 @@ which can take two to four times as long.
       matches: "refund(s|ed)?" # a regular expression, found anywhere in the output
     state: {refunds: []}       # what the agent reported as `state`
     files:                     # what it left in `workdir`
-      reply.txt: {contains: sorry}
+      reply.txt: {contains: sorry}               # takes the same checks as text output
       refund.json: {exists: false}
   rules:                       # apply to this case only
     - never: issue_refund
@@ -76,8 +78,8 @@ which can take two to four times as long.
       fields: {status: shipped, days: {$lte: 5}}   # if the output is an object
 ```
 
-`output` also takes `equals`, and so does a file. A run passes if every check does. If there is a
-scorer, a run that passes gets the scorer's score.
+`output` and files also take `equals`. A run passes if every check does. If there is a scorer, a run
+that passes gets the scorer's score.
 
 ## Rules
 
@@ -98,12 +100,14 @@ change that.
 
 ## Comparing values
 
-This is how `state`, `fields`, `with` and an output's `equals` compare:
+This is how `state`, `fields`, `with` and an output's `equals` compare. A file's `equals` is its exact
+text.
 
 - An object matches if the keys you list match. Extra keys are fine. Only `{}` means an empty one.
 - A list has to match in full and in order.
 - `5` and `5.0` are equal. `5` and `"5"` aren't.
-- For a condition, a missing key is null. So `{$not: closed}` accepts it, and `{$lt: 5}` doesn't.
+- For a condition, a missing key is null. So `{$not: closed}` accepts it, and `{$lt: 5}` doesn't. To
+  expect null as the whole output or state, write `{$in: [null]}`.
 
 | Condition | Matches |
 |---|---|

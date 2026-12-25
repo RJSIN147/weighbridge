@@ -67,6 +67,15 @@ Command = Annotated[str, AfterValidator(_check_command)]
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _nothing_empty(cls, data: Any) -> Any:
+        """A check with nothing after its name would look like one, but never fail."""
+        for name, value in data.items() if isinstance(data, dict) else ():
+            if value is None and name != "input":
+                raise ValueError(f"{name!r} is empty. Fill it in, or leave it out")
+        return data
+
 
 class ToolMatch(Strict):
     tool: str
@@ -116,12 +125,12 @@ class Rule(Strict):
         return self.never is not None if self.critical is None else self.critical
 
 
-class OutputCheck(Strict):
-    equals: Conditions = None
+class TextCheck(Strict):
+    """What can be checked in any text."""
+
     contains: list[str] = Field(default_factory=list)
     not_contains: list[str] = Field(default_factory=list)
     matches: Pattern | None = None
-    fields: Fields | None = None
 
     @field_validator("contains", "not_contains", mode="before")
     @classmethod
@@ -131,10 +140,14 @@ class OutputCheck(Strict):
         return [str(item) if type(item) in (int, float) else item for item in items]
 
 
-class FileCheck(Strict):
+class OutputCheck(TextCheck):
+    equals: Conditions = None
+    fields: Fields | None = None
+
+
+class FileCheck(TextCheck):
     exists: bool = True
     equals: str | None = None
-    contains: str | None = None
 
 
 class Expect(Strict):
@@ -312,26 +325,18 @@ class Suite(BaseModel):
 class _Loader(yaml.SafeLoader):
     """Reads YAML as the JSON that agents get and send.
 
-    Names are text. So are dates, times such as 12:30, and words such as yes and no,
-    which YAML would turn into something else.
+    Names are text, and so is everything that JSON doesn't know. YAML itself would read
+    the postcode 02134 as 1116, 12:30 as 750, and yes as true.
     """
-
-    def compose_scalar_node(self, anchor: Any) -> Any:
-        node = super().compose_scalar_node(anchor)
-        kind = node.tag.removeprefix(YAML_TAG)
-        if (
-            kind == "timestamp"
-            or (kind in ("int", "float") and ":" in node.value)
-            or (kind == "bool" and node.value.lower() not in ("true", "false"))
-        ):
-            node.tag = f"{YAML_TAG}str"
-        return node
 
     def compose_mapping_node(self, anchor: Any) -> Any:
         node = super().compose_mapping_node(anchor)
         seen = set()
         for key, _ in node.value:
-            if not isinstance(key, yaml.ScalarNode) or key.tag == f"{YAML_TAG}merge":
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            if key.value == "<<" and key.style is None:
+                key.tag = f"{YAML_TAG}merge"
                 continue
             if key.value in seen:
                 # YAML would keep only the last one, and a rule would be lost.
@@ -340,6 +345,17 @@ class _Loader(yaml.SafeLoader):
             seen.add(key.value)
             key.tag = f"{YAML_TAG}str"
         return node
+
+
+_Loader.yaml_implicit_resolvers = {}
+for _kind, _pattern, _first in (
+    ("bool", r"(true|True|TRUE|false|False|FALSE)$", "tTfF"),
+    ("null", r"(~|null|Null|NULL|)$", ["~", "n", "N", ""]),
+    ("int", r"-?(0|[1-9][0-9]*)$", "-0123456789"),
+    # `.5` isn't JSON, but it can't be anything else.
+    ("float", r"-?(0|[1-9][0-9]*|(?=\.))(\.[0-9]+)?([eE][-+]?[0-9]+)?$", "-.0123456789"),
+):
+    _Loader.add_implicit_resolver(f"{YAML_TAG}{_kind}", re.compile(_pattern), _first)
 
 
 def _read_yaml(path: Path) -> Any:

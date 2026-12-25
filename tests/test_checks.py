@@ -142,8 +142,46 @@ def test_a_run_is_checked_on_output_state_files_and_rules(tmp_path):
     )
     files = read_expected_files(case.expect, tmp_path)
     checks = run_checks(case, [Rule(never="delete")], result, files)
-    assert len(checks) == 7
+    assert len(checks) == 8
     assert all(check.passed for check in checks)
+
+
+def failures(expect, output=None, **files):
+    """What is said about each check that fails."""
+    case = Case.model_validate({"id": "a", "input": "x", "expect": expect})
+    checks = run_checks(case, [], AgentResult(output=output), files)
+    return [f"{check.name} ({check.detail})" for check in checks if not check.passed]
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        {"contains": "SORRY"},
+        {"contains": ["sorry", 30]},
+        {"not_contains": "guarantee"},
+        {"matches": "^Sorry"},
+        {"equals": "Sorry, 30 days."},
+    ],
+)
+def test_a_file_takes_the_same_checks_as_an_output(wanted):
+    good, bad = "Sorry, 30 days.", "I guarantee it"
+    assert failures({"output": wanted}, good) == failures({"files": {"r": wanted}}, r=good) == []
+    output, file = failures({"output": wanted}, bad), failures({"files": {"r": wanted}}, r=bad)
+    assert file == [text.replace("output", "file r", 1) for text in output] != []
+
+
+def test_values_that_look_alike_are_told_apart():
+    assert failures({"output": {"equals": "5"}}, 5) == ['output equals "5" (got 5)']
+    assert failures({"output": {"equals": True}}, "true") == ['output equals true (got "true")']
+    assert failures({"files": {"r": {"equals": "a"}}}, r="a\n") == [
+        'file r equals "a" (got "a\\n")'
+    ]
+    assert failures({"output": {"contains": "x"}}, "") == ["output contains 'x' (got nothing)"]
+
+
+def test_a_file_can_be_missing_or_there_by_mistake():
+    expect = {"files": {"a": {"contains": "x"}, "b": {"exists": False}}}
+    assert failures(expect, a=None, b="") == ["file a (is missing)", "file b (shouldn't exist)"]
 
 
 def test_expected_files_cannot_escape_the_working_folder(tmp_path):
