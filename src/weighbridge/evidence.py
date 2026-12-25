@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Literal
 
 from pydantic import BaseModel
@@ -42,6 +42,8 @@ class CaseChange(BaseModel):
     baseline_scores: list[float]
     candidate_scores: list[float]
     broken: bool
+    broke_rule: bool = False
+    # The old version's best run and the new version's worst one.
     baseline: RunView
     candidate: RunView
 
@@ -143,7 +145,8 @@ def build_report(
         case_id: sum(len(items) - rounds for items in sides.values())
         for case_id, sides in outcome.runs.items()
     }
-    changes = _case_changes(suite, outcome.runs, broken) if rounds else []
+    broke_rules = {name for rule in outcome.broken_rules for name in rule.worse_cases}
+    changes = _case_changes(suite, outcome.runs, broken, broke_rules) if rounds else []
     report = Report(
         id=comparison_id(baseline, candidate, suite, outcome.runs),
         verdict=verdict,
@@ -159,8 +162,11 @@ def build_report(
         low=decision.low if decision else None,
         high=decision.high if decision else None,
         small_drop=decision.small_drop if decision else False,
-        worse=sorted((c for c in changes if c.change < 0), key=lambda c: (not c.broken, c.change)),
-        better=[c.id for c in changes if c.change > 0],
+        worse=sorted(
+            (c for c in changes if c.change < 0 or c.broke_rule),
+            key=lambda c: (not c.broke_rule, not c.broken, c.change),
+        ),
+        better=[c.id for c in changes if c.change > 0 and not c.broke_rule],
         hopeless=[c.id for c in changes if not any(c.baseline_scores + c.candidate_scores)],
         tools=_tool_changes(whole),
         broken_rules=[
@@ -261,7 +267,9 @@ def _final(verdict: Verdict) -> ReportVerdict:
     return "block" if verdict == Verdict.BLOCK else "review"
 
 
-def _case_changes(suite: Suite, runs: Collected, broken: tuple[str, ...]) -> list[CaseChange]:
+def _case_changes(
+    suite: Suite, runs: Collected, broken: Collection[str], broke_rules: Collection[str]
+) -> list[CaseChange]:
     inputs = {case.id: as_text(case.input) for case in suite.cases}
     changes = []
     for case_id, sides in runs.items():
@@ -275,11 +283,18 @@ def _case_changes(suite: Suite, runs: Collected, broken: tuple[str, ...]) -> lis
                 baseline_scores=old_scores,
                 candidate_scores=new_scores,
                 broken=case_id in broken,
-                baseline=_view(max(old, key=lambda item: item.score.value)),
-                candidate=_view(min(new, key=lambda item: item.score.value)),
+                broke_rule=case_id in broke_rules,
+                baseline=_view(max(old, key=_quality)),
+                candidate=_view(min(new, key=_quality)),
             )
         )
     return changes
+
+
+def _quality(item: ScoredRun) -> tuple[bool, float]:
+    """Sorts runs from worst to best. Breaking a critical rule is worse than any score."""
+    kept_rules = not any(check.critical and not check.passed for check in item.score.checks)
+    return kept_rules, item.score.value
 
 
 def _view(item: ScoredRun) -> RunView:

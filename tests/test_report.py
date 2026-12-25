@@ -14,10 +14,41 @@ def test_points(value, text):
     assert points(value) == text
 
 
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (-0.096, "9.6 points worse"),
+        (-0.1004, "10.04 points worse"),
+        (-0.1, "10 points worse"),
+        (-0.0721, "7 points worse"),
+        (0.1, "10 points better"),
+    ],
+)
+def test_points_near_the_limit_show_which_side_they_are_on(value, text):
+    assert points(value, limit=0.1) == text
+
+
 def test_redact_hides_secrets_but_not_ordinary_settings():
     env = {"API_KEY": "abcdefgh", "LONG_TOKEN": "abcdefgh-more", "HOME": "/users/me", "MY_KEY": "x"}
     text = redact("abcdefgh-more and abcdefgh in /users/me x", env)
     assert text == "[hidden] and [hidden] in /users/me x"
+
+
+def test_redact_hides_secrets_by_any_usual_name_and_line_by_line():
+    env = {
+        "SLACK_WEBHOOK": "https://hooks.example/T0/B0",
+        "DB_PASS": "correct-horse",
+        "DEPLOY_KEY": "-----BEGIN KEY-----\nc2VjcmV0bGluZQ\n-----END KEY-----\n",
+        "SAVED_TOKEN": "ends-in-a-newline\n",
+    }
+    text = "https://hooks.example/T0/B0 correct-horse c2VjcmV0bGluZQ ends-in-a-newline."
+    assert redact(text, env) == "[hidden] [hidden] [hidden] [hidden]."
+
+
+def test_redact_hides_the_login_in_any_address():
+    text = "can't reach postgres://app:hunter2@db.example/shop, see https://example.com/a@b"
+    expected = "can't reach postgres://[hidden]@db.example/shop, see https://example.com/a@b"
+    assert redact(text, {}) == expected
 
 
 def test_redact_hides_account_ids_in_provider_errors():
@@ -34,8 +65,9 @@ def test_long_text_is_shortened():
 
 
 def test_plain_text_cannot_format_or_mention():
-    text = plain("**bold** @team\n<img src=x> [a](b)")
+    text = plain("**bold** @team\n<img src=x> [a](b) &commat;team")
     assert "@team" not in text and "<img" in text.replace("\\", "")
+    assert "\\&commat;" in text
     assert "\\*\\*bold" in text and "\\<img" in text
 
 

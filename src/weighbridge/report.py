@@ -19,6 +19,7 @@ HEADLINES = {
     "first": "✅ Pass: first version of the agent",
 }
 MAX_CASES_SHOWN = 5
+MAX_NAMES = 20
 DECIDE_START, DECIDE_END = "<!-- decide -->", "<!-- /decide -->"
 
 
@@ -42,7 +43,7 @@ def render(
         lines += _numbers(report)
     if report.broken_rules:
         lines += _broken_rules(report)
-    lines += _worse(report)
+    lines += _changed(report)
     if report.hopeless:
         names = _names(report.hopeless)
         lines += [f"Neither version ever passes {names}. Check that the case is right.", ""]
@@ -79,17 +80,26 @@ def for_terminal(markdown: str) -> str:
             fence = "" if line == fence else fence
         else:
             line = re.sub(r"</?(details|summary|code|sub)>|<!--.*?-->", "", line)
-            line = re.sub(r"\\([\\`*_\[\]<>|~#])", r"\1", line)
+            line = re.sub(r"\\([\\`*_\[\]<>|~#&])", r"\1", line)
         lines.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)) + "\n"
 
 
-def points(value: float) -> str:
-    number = round(value * 100)
+def points(value: float, limit: float | None = None) -> str:
+    """A change in score, in words.
+
+    If rounding would make it look equal to the `limit`, it gets more digits, so that a
+    reader can see on which side it is.
+    """
+    number = float(round(value * 100))
+    for digits in (1, 2, 3):
+        if limit is None or number != -limit * 100 or value == -limit:
+            break
+        number = round(value * 100, digits)
     if number == 0:
         return "no change"
     unit = "point" if abs(number) == 1 else "points"
-    return f"{abs(number)} {unit} {'better' if number > 0 else 'worse'}"
+    return f"{abs(number):g} {unit} {'better' if number > 0 else 'worse'}"
 
 
 def _notes(report: Report) -> list[str]:
@@ -114,8 +124,8 @@ def _notes(report: Report) -> list[str]:
 
 
 def _names(items: list[str]) -> str:
-    """A short list, for the middle of a sentence."""
-    shown = [_code(item) for item in items[:MAX_CASES_SHOWN]]
+    """A list of names in words, cut short so that a comment can't get too long."""
+    shown = [_code(item) for item in items[:MAX_NAMES]]
     if len(items) > len(shown):
         return f"{', '.join(shown)} and {len(items) - len(shown)} more"
     return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
@@ -148,7 +158,8 @@ def _numbers(report: Report) -> list[str]:
     lines.append(f"| Time per run | {old.seconds:.1f}s | {new.seconds:.1f}s |")
     lines += [
         "",
-        f"**Change on these cases:** {points(report.change)}. {_likely(report.low, report.high)}"
+        f"**Change on these cases:** {points(report.change, report.max_drop)}."
+        f" {_likely(report.low, report.high, report.max_drop)}"
         f" The limit is a drop of {report.max_drop * 100:g} points.",
         "",
     ]
@@ -157,10 +168,11 @@ def _numbers(report: Report) -> list[str]:
     return lines
 
 
-def _likely(low: float, high: float) -> str:
+def _likely(low: float, high: float, limit: float) -> str:
     if (low, high) == (-1, 1):
         return "That is too few runs to tell a change from luck."
-    return f"Runs vary, so the true change is likely between {points(low)} and {points(high)}."
+    worst, best = points(low, limit), points(high, limit)
+    return f"Runs vary, so the true change is likely between {worst} and {best}."
 
 
 def _broken_rules(report: Report) -> list[str]:
@@ -175,33 +187,32 @@ def _broken_rules(report: Report) -> list[str]:
     lines += [
         f"| {_code(item.rule)} | {item.baseline_runs} of {runs} runs"
         f" | {item.candidate_runs} of {runs} runs"
-        f" | {', '.join(_code(case) for case in item.cases) or 'none'} |"
+        f" | {_names(item.cases) or 'none'} |"
         for item in report.broken_rules
     ]
     return [*lines, ""]
 
 
-def _worse(report: Report) -> list[str]:
-    if not report.worse:
-        return []
-    lines = [f"### Cases that got worse ({len(report.worse)})", ""]
+def _changed(report: Report) -> list[str]:
+    lines = [f"### Cases that got worse ({len(report.worse)})", ""] if report.worse else []
     for case in report.worse[:MAX_CASES_SHOWN]:
         lines += _case(case)
-    hidden = report.worse[MAX_CASES_SHOWN:]
-    if hidden:
-        lines += [f"Also worse: {', '.join(_code(case.id) for case in hidden)}", ""]
+    if others := [case.id for case in report.worse[MAX_CASES_SHOWN:]]:
+        lines += [f"Also worse: {_names(others)}", ""]
     if report.better:
-        lines += [f"Better: {', '.join(_code(name) for name in report.better)}", ""]
+        lines += [f"Better: {_names(report.better)}", ""]
     return lines
 
 
 def _case(case: CaseChange) -> list[str]:
     old, new = case.baseline_scores, case.candidate_scores
-    note = " (too big a drop to be luck)" if case.broken else ""
+    notes = ["broke a critical rule"] * case.broke_rule
+    notes += ["too big a drop to be luck"] * case.broken
     return _details(
-        f"<code>{case.id}</code>: {_tally(old)} → {_tally(new)}{note}",
+        f"<code>{case.id}</code>: {_tally(old)} → {_tally(new)}"
+        + (f" ({', '.join(notes)})" if notes else ""),
         case.input,
-        {"Old version": case.baseline, "New version": case.candidate},
+        {"Old version, best run": case.baseline, "New version, worst run": case.candidate},
     )
 
 
@@ -236,7 +247,7 @@ def _tools(report: Report) -> list[str]:
     lines = ["### Tool use changed", "", "| Tool | Old | New |", "|---|---|---|"]
     lines += [
         f"| {_code(t.tool)} | {t.baseline_runs} of {old} runs | {t.candidate_runs} of {new} runs |"
-        for t in report.tools
+        for t in report.tools[:MAX_NAMES]
     ]
     return [*lines, ""]
 
@@ -274,7 +285,7 @@ def _tally(scores: list[float]) -> str:
 def _plain(text: str) -> str:
     """Text that can't add formatting, links or mentions to a comment."""
     text = _printable(" ".join(text.split()))
-    text = re.sub(r"([\\`*_\[\]<>|~#])", r"\\\1", text)
+    text = re.sub(r"([\\`*_\[\]<>|~#&])", r"\\\1", text)
     return text.replace("@", "@\u200b")  # an invisible space, so nobody is notified
 
 
@@ -284,7 +295,10 @@ def _printable(text: str) -> str:
 
 
 def _code(text: str) -> str:
-    return "`" + _printable(" ".join(text.split())).replace("`", "'").replace("|", "¦") + "`"
+    text = _printable(" ".join(text.split()))
+    if len(text) > 200:
+        text = text[:200] + "…"
+    return "`" + text.replace("`", "'").replace("|", "¦") + "`"
 
 
 def code_block(text: str, limit: int = 1500) -> str:

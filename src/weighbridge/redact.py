@@ -6,16 +6,20 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|WEBHOOK|DSN|AUTH", re.IGNORECASE)
 KEY_OR_ACCOUNT = re.compile(r"\b(gsk|sk|org|ghp|ghs|github_pat)[_-][A-Za-z0-9_-]{16,}")
+URL_LOGIN = re.compile(r"(?<=://)[^\s/@]+(?=@)")
 
 
 def redact(text: str, env: Mapping[str, str]) -> str:
     """Remove secret environment variables, and keys or account ids from provider errors."""
-    secrets = [v for name, v in env.items() if SECRET_NAME.search(name) and len(v) >= 8]
-    for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, "[hidden]")
-    return KEY_OR_ACCOUNT.sub("[hidden]", text)
+    values = [value for name, value in env.items() if SECRET_NAME.search(name)]
+    # Line by line too: a saved secret often ends in a newline, and a key file has many lines.
+    parts = {part.strip() for value in values for part in (value, *value.splitlines())}
+    for secret in sorted(parts, key=len, reverse=True):
+        if len(secret) >= 8:
+            text = text.replace(secret, "[hidden]")
+    return KEY_OR_ACCOUNT.sub("[hidden]", URL_LOGIN.sub("[hidden]", text))
 
 
 def redact_all(value: Any, env: Mapping[str, str]) -> Any:

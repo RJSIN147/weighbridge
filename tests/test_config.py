@@ -60,6 +60,14 @@ def test_check_warns_about_what_would_quietly_not_work(tmp_path, capsys):
     assert "write '$gt'" in text
 
 
+def test_check_warns_when_the_limit_is_too_small_for_the_suite(tmp_path, capsys):
+    cases = "".join(f"- {{id: c{i}, input: 1}}\n" for i in range(10))
+    for limit, warns in (("0.03", True), ("0.10", False)):
+        write(tmp_path, CONFIG + f"limits: {{max_drop: {limit}}}\n", cases)
+        assert main(["--project", str(tmp_path), "check"]) == 0
+        assert ("rule out a drop of 3 points" in capsys.readouterr().out) == warns
+
+
 def test_the_starter_files_are_valid(tmp_path):
     assert main(["--project", str(tmp_path), "init"]) == 0
     assert load_suite(tmp_path).config.agent.paths == ["."]

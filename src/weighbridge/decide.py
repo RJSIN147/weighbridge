@@ -126,6 +126,13 @@ def change_range(cases: Sequence[CaseScores], limits: Limits) -> tuple[float, fl
     return average, max(-1.0, average - margin), min(1.0, average + margin)
 
 
+def can_pass(count: int, limits: Limits) -> bool:
+    """Whether this many cases could pass if every run of both versions did."""
+    flawless = CaseScores([1.0] * limits.max_rounds, [1.0] * limits.max_rounds)
+    _, low, _ = change_range([flawless] * count, limits)
+    return count >= MIN_CASES_TO_PASS and low > -limits.max_drop
+
+
 def _noise(groups: Sequence[Sequence[float]]) -> tuple[float, float]:
     """The variance of a sum of averages, and how many degrees of freedom it has.
 

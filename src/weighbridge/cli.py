@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__
 from .budget import Paused
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
-from .decide import MIN_CASES_TO_PASS, Decision, Verdict
+from .decide import MIN_CASES_TO_PASS, Decision, Verdict, can_pass
 from .evidence import Report, build_report, failed_cases, skipped_report, tools_never_called
 from .redact import redact
 from .report import for_terminal, points, render, render_try
@@ -146,6 +146,11 @@ def _check(args: argparse.Namespace) -> int:
     print(f"{len(suite.cases)} cases, up to {limits.max_rounds} rounds: at most {most} agent runs")
     if len(suite.cases) < MIN_CASES_TO_PASS:
         print(f"A change can't pass by itself with fewer than {MIN_CASES_TO_PASS} cases.")
+    elif not can_pass(len(suite.cases), limits.to_limits()):
+        print(
+            f"A change can't pass by itself: even if every run passes, this is too little to rule"
+            f" out a drop of {limits.max_drop * 100:g} points. Add cases or rounds."
+        )
     for name in suite.missing_dollars():
         print(f"Something is expected to be called {name!r}. To compare numbers, write '${name}'.")
     return 0

@@ -109,6 +109,27 @@ def test_cases_nobody_passes_cannot_make_a_change_pass(project, capsys):
     assert "Neither version ever passes `case-0`" in capsys.readouterr().out
 
 
+def test_the_run_that_broke_a_rule_is_shown_even_in_a_case_that_always_fails(project, capsys):
+    project.config["rules"] = [{"never": "refund"}]
+    project.behave("old", cases={"case-1": {"rate": 0}})
+    refunds = {"actions": ["refund"], "only_round": 2}
+    project.behave("new", cases={"case-1": {"rate": 0, **refunds}})
+    project.save()
+    _, report = project.compare()
+    assert report["worse"][0]["id"] == "case-1" and report["worse"][0]["broke_rule"]
+    assert [a["tool"] for a in report["worse"][0]["candidate"]["actions"]] == ["refund"]
+    text = capsys.readouterr().out
+    assert "case-1: passed 0 of 3 → passed 0 of 3 (broke a critical rule)" in text
+    assert "New version, worst run:" in text
+
+
+def test_improvements_are_listed_when_nothing_got_worse(project, capsys):
+    project.behave("old", cases={"case-4": {"rate": 0}})
+    project.compare()
+    text = capsys.readouterr().out
+    assert "Better: `case-4`" in text and "got worse" not in text
+
+
 def test_a_renamed_tool_that_a_rule_is_about_is_pointed_out(project, capsys):
     project.config["rules"] = [{"never": "refund", "unless_before": "check_date"}]
     project.save()
