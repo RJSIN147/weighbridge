@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from weighbridge.config import Suite
+
 
 def test_the_same_quality_passes(project):
     project.behave("new", note="reworded")
@@ -755,6 +757,26 @@ def test_a_scorer_edited_while_it_runs_stops_the_comparison(project):
     project.behave("new", note="x")
     code, report = project.compare()
     assert (code, report["baseline"]["score"]) == (0, 1)
+
+
+def test_an_edited_scorer_is_noticed_even_if_some_workers_look_late(project, monkeypatch):
+    """Since Python 3.12, threads can fill the same cached property twice."""
+    (project.root / "old" / "score.py").write_text(
+        "open('strictness.txt', 'w').write('0')\nprint('{\"score\": 1}')\n"
+    )
+    (project.root / "old" / "strictness.txt").write_text("1")
+    command = f"{sys.executable} score.py"
+    project.config["scorer"] = {"type": "command", "command": command, "paths": ["strictness.txt"]}
+    project.save("old")
+    read, looked = Suite._read_scorer, []
+
+    def slow_unless_first(suite):
+        looked.append(suite)
+        time.sleep(0.5 if len(looked) > 1 else 0)
+        return read(suite)
+
+    monkeypatch.setattr(Suite, "_read_scorer", slow_unless_first)
+    assert project.run("try", "old") == 2
 
 
 def test_a_slow_scorer_gets_another_try(project):

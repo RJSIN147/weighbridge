@@ -394,9 +394,12 @@ class Comparison:
         self, number: int, cases: Sequence[Case], sides: Sequence[Side] = SIDES
     ) -> dict[str, dict[Side, ScoredRun]]:
         result: dict[str, dict[Side, ScoredRun]] = {case.id: {} for case in cases}
+        # Looks at the scorer's files before any worker starts. A worker that looked for
+        # itself could be late and take an edited scorer for the one that was there.
+        scoring = {case.id: self._suite.scoring_hash(case) for case in cases}
         with ThreadPoolExecutor(self._suite.config.runner.concurrency) as pool:
             jobs = {
-                pool.submit(self._score, case, side, number): (case, side)
+                pool.submit(self._score, case, side, number, scoring[case.id]): (case, side)
                 for case in cases
                 for side in sides
             }
@@ -414,11 +417,10 @@ class Comparison:
                 raise
         return result
 
-    def _score(self, case: Case, side: Side, number: int) -> ScoredRun:
+    def _score(self, case: Case, side: Side, number: int, scoring: str) -> ScoredRun:
         run = self._store.find_run(self._key(side, case, number))
         if run is None:
             raise _fixture_changed(case)
-        scoring = self._suite.scoring_hash(case)
         score = self._store.find_score(run.id, scoring)
         if score is None:
             score = self._judge(case, run)
