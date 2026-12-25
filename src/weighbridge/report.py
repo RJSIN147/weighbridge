@@ -73,7 +73,7 @@ def render(
             " correct that first, in a change of its own.",
             "",
         ]
-    for note in _notes(report):
+    for note in notes(report):
         lines += [f"> {note}", ""]
     if report.change is not None:
         lines += _numbers(report)
@@ -158,9 +158,15 @@ def points(value: float, limit: float | None = None) -> str:
     return f"{abs(number):g} {unit} {'better' if number > 0 else 'worse'}"
 
 
-def _notes(report: Report) -> list[str]:
+def notes(report: Report) -> list[str]:
+    """What a reader should know besides the verdict."""
     notes = []
-    if report.grading_edited:
+    if report.grading_edited and report.verdict == "unchanged":
+        notes.append(
+            "This change edits the cases, rules, scorer or limits. They count once it's merged."
+            " To see how the agent does on them, run `weighbridge try`."
+        )
+    elif report.grading_edited:
         notes.append(
             "This change also edits the cases, rules, scorer or limits."
             " The old version's copy was used to judge it. If the agent needs the new one,"

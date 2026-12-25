@@ -14,7 +14,7 @@ from typing import Any
 
 from .config import ConfigError
 from .evidence import Report
-from .report import DECIDE_END, DECIDE_START, Advice, code_block, render
+from .report import DECIDE_END, DECIDE_START, Advice, code_block, notes, render
 
 CONTEXT = "weighbridge"
 NEEDS_PERSON = "Needs a person"
@@ -83,14 +83,16 @@ class GitHub:
                 return None
             page += 1
 
-    def put_report_comment(self, number: int, project: str, text: str, commit: str) -> None:
+    def put_report_comment(
+        self, number: int, project: str, text: str, commit: str, *, only_update: bool = False
+    ) -> None:
         if len(text) > MAX_COMMENT:
             text = text[:MAX_COMMENT] + "\n\nThis was too long for a comment. See the job summary."
         body = f"{marker(project)}\n{text}\n<sub>For commit `{commit[:7]}`</sub>"
         existing = self.find_report_comment(number, project)
         if existing:
             self.call("PATCH", f"/issues/comments/{existing['id']}", {"body": body})
-        else:
+        elif not only_update:
             self.call("POST", f"/issues/{number}/comments", {"body": body})
 
     def latest_commit(self, number: int) -> str:
@@ -144,12 +146,12 @@ def publish(path: Path, project: str) -> int:
     latest = github.latest_commit(number) == commit
     data = json.loads(path.read_text()) if path.exists() else {"problem": "See the job log."}
 
-    def show(text: str, summary: str) -> None:
+    def show(text: str, summary: str, *, only_update: bool = False) -> None:
         if file := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(file, "ab") as stream:
                 stream.write(summary.encode()[:MAX_SUMMARY])
         if latest:
-            github.put_report_comment(number, project, text, commit)
+            github.put_report_comment(number, project, text, commit, only_update=only_update)
 
     if "problem" in data:
         text = f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n"
@@ -171,6 +173,8 @@ def publish(path: Path, project: str) -> int:
     show(
         render(report, advice, project=project),
         render(report, advice, project=project, every_case=True),
+        # In a shared repository, most pull requests don't touch the agent.
+        only_update=report.verdict == "unchanged" and not notes(report),
     )
     prefix = {"review": f"{NEEDS_PERSON} ({report.id}): ", "paused": "Paused: "}
     description = prefix.get(report.verdict, "") + report.reason

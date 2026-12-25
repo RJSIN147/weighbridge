@@ -315,7 +315,8 @@ be merged. A mistake in the new version's files always stops the comparison, so 
 can't get onto `main` that way.
 
 Every agent in a repository has its own status and its own comment. They used to
-share one, so an agent that passed could hide another that was blocked.
+share one, so an agent that passed could hide another that was blocked. A pull request
+that doesn't touch an agent only gets the status.
 
 Agent output is untrusted text. In pull request comments it is put in code
 blocks, shortened, and stripped of secrets that are in the environment. An agent

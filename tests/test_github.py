@@ -157,6 +157,28 @@ def test_a_block_says_that_it_cannot_be_approved(github):
     assert "/weighbridge" not in github.comments[0]["body"]
 
 
+def test_a_change_that_does_not_touch_the_agent_gets_no_comment(github):
+    assert publish_report(github, verdict="unchanged") == 0
+    assert (github.comments, github.statuses[0]["state"]) == ([], "success")
+    # An older report would be wrong by now, so that one changes.
+    publish_report(github)
+    publish_report(github, verdict="unchanged")
+    [only] = github.comments
+    assert "didn't change" in only["body"] and "Needs a person" not in only["body"]
+
+
+@pytest.mark.parametrize(
+    ("found", "text"),
+    [
+        ({"unwatched": ["tools.py"]}, "edits `tools.py`, which `agent.paths` doesn't cover"),
+        ({"grading_edited": True}, "They count once it's merged."),
+    ],
+)
+def test_there_is_a_comment_if_the_agent_only_seems_unchanged(github, found, text):
+    publish_data(github, {**report(verdict="unchanged").model_dump(), **found})
+    assert text in github.comments[0]["body"]
+
+
 def test_versions_are_named_after_their_branches(github):
     publish_report(github)
     assert "| Old: main (9f8e7d6) | New: kinder (1a2b3c4) |" in github.comments[0]["body"]
@@ -297,7 +319,7 @@ def test_an_old_commits_job_does_not_replace_the_latest_report(github):
 
 def test_two_agents_in_one_repository_cannot_hide_each_other(github):
     publish_report(github, project="agents/a", verdict="block", reason="Worse")
-    publish_report(github, project="agents/b", verdict="unchanged", reason="The same")
+    publish_report(github, project="agents/b", verdict="pass", reason="The same")
     assert [(s["context"], s["state"]) for s in github.statuses] == [
         ("weighbridge (agents/b)", "success"),
         ("weighbridge (agents/a)", "failure"),

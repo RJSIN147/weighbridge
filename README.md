@@ -165,6 +165,9 @@ Good to know:
 
 - If you work alone, set `github: {allow_author_decision: true}` in `weighbridge.yaml`. Otherwise
   nobody can approve your changes.
+- A pull request that doesn't touch your agent passes without any runs, and gets no comment. List the
+  agent's files in `agent.paths`, or everything in its folder counts. Don't filter by `paths:` in the
+  workflow instead: GitHub would wait forever for a required check that never runs.
 - Pull requests from forks aren't compared, because GitHub doesn't give them your API key.
 - If a comparison pauses, run the job again once the limit allows it. The report says when, and links
   to the page. It carries on where it stopped.
