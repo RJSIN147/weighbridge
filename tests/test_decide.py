@@ -1,7 +1,7 @@
 import math
 
 import pytest
-from simulate import breaks, erratic, flawless, outcomes, steady, unchanged, worse_by
+from simulate import breaks, erratic, flawless, flips, outcomes, steady, unchanged, worse_by
 
 from weighbridge.decide import (
     BrokenRule,
@@ -52,14 +52,22 @@ def test_cases_that_change_in_both_directions_are_not_noise():
 
 
 def test_a_drop_that_may_be_within_the_limit_is_for_a_person():
-    cases = suite((2, [1] * 4, [0, 0, 0, 1]), (18, [1] * 4, [1] * 4))
-    early = decide(cases, Limits(max_drop=0.08))
+    cases = suite((4, [1] * 8, [0, 0, 0] + [1] * 5), (16, [1] * 8, [1] * 8))
+    early = decide(cases, Limits(max_drop=0.08, max_rounds=9))
     assert -0.08 < early.change < early.high < 0
     assert early.verdict == Verdict.CONTINUE
-    late = decide(cases, Limits(max_drop=0.08, max_rounds=4))
+    late = decide(cases, Limits(max_drop=0.08, max_rounds=8))
     assert late.verdict == Verdict.REVIEW
     assert "may be within the limit" in late.reason
-    assert decide(cases, Limits(max_drop=0.07)).verdict == Verdict.BLOCK
+    assert decide(cases, Limits(max_drop=0.07, max_rounds=8)).verdict == Verdict.BLOCK
+
+
+def test_it_takes_more_than_two_broken_cases_to_block():
+    """A block can't be approved, so a person should see the borderline ones."""
+    for broken, verdict in ((1, "review"), (2, "review"), (3, "block")):
+        cases = suite((broken, [1] * 4, [0] * 4), (10 - broken, [1] * 4, [1] * 4))
+        assert decide(cases, Limits()).verdict == verdict
+        assert final(cases).verdict == verdict
 
 
 def test_one_broken_case_is_not_hidden_by_the_average():
@@ -121,9 +129,9 @@ def broke(old, new):
 
 
 def test_a_rule_broken_all_over_the_suite_blocks_at_once():
-    decision = decide(suite((20, [1], [1])), Limits(), broke([0] * 5, [1] * 5))
+    decision = decide(suite((20, [1], [1])), Limits(), broke([0] * 6, [1] * 6))
     assert decision.verdict == Verdict.BLOCK
-    assert "never call refund (5 runs, was 0)" in decision.reason
+    assert "never call refund (6 runs, was 0)" in decision.reason
 
 
 def test_a_rule_broken_a_few_times_gets_a_closer_look_then_goes_to_a_person():
@@ -189,8 +197,16 @@ def test_a_broken_case_never_passes(count):
     assert outcomes(steady, count, breaks(1), trials=300)[Verdict.PASS] == 0
 
 
-def test_a_few_broken_cases_are_blocked():
-    assert outcomes(steady, 20, breaks(3))[Verdict.BLOCK] >= 0.95
+def test_a_few_broken_cases_are_usually_blocked_and_never_pass():
+    result = outcomes(steady, 20, breaks(3))
+    assert result[Verdict.BLOCK] >= 0.85
+    assert result[Verdict.PASS] == 0
+
+
+@pytest.mark.parametrize("count", [10, 20, 50])
+def test_a_change_that_flips_cases_both_ways_is_rarely_blocked(count):
+    """It is really different on these cases, but not worse in general."""
+    assert rarely(outcomes(flawless, count, flips(0.10))[Verdict.BLOCK])
 
 
 def test_an_agent_that_sometimes_breaks_a_critical_rule_is_not_blocked_for_it():

@@ -104,13 +104,16 @@ gate also counts how many runs of each version broke it:
 | More often, but it may be luck | Those cases get more runs; then a person decides |
 | No more often | Shown in the report only |
 
-"Clearly" means that luck would split the broken runs this unevenly less than 5%
-of the time. Five against none is enough.
+"Clearly" means that luck would split the broken runs this unevenly less than 2.5%
+of the time. Six against none is enough. That is half of the usual 5%, because the
+rule is checked after every round.
 
 Two earlier versions of this rule were wrong. The first blocked on one broken run,
-the second on two if the old version had none. Real runs showed the problem: the
-example agent breaks its refund rule now and then before any change, so harmless
-edits were blocked for it, about one in six in a simulation of that agent.
+the second on two if the old version had none. Real runs showed the problem. A
+friendlier prompt for the example agent was blocked for refunding an order it
+shouldn't have. With more runs, the old prompt turned out to do that just as often:
+2 of 48 runs each. In a simulation of that agent, one harmless edit in six was
+blocked this way.
 
 The report also shows how tool use changed between versions. That is evidence
 only, since different isn't always worse.
@@ -126,7 +129,7 @@ the gate works out the range the true change plausibly lies in:
 | Range of the change | Verdict |
 |---|---|
 | Entirely above the limit (default: a 10-point drop) | Pass; a small confirmed drop is mentioned |
-| Entirely below zero, and the change itself is past the limit | Block |
+| Entirely below zero, and the change itself is past the limit | Block, unless it comes down to a case or two |
 | Anything else | Another round, or a person when rounds run out |
 
 **2. Is one case broken?** An average hides that: one broken case in 50 is only 2
@@ -142,8 +145,15 @@ The details that matter:
   gate measured how much the changes differed *between* cases, as if the cases were
   [a random sample][miller]. That answers another question: what would happen on
   other inputs like these? A change that breaks 2 cases in 20 then looks like noise.
-  In simulation that was blocked 1% of the time and otherwise left to a person. Now
-  it is blocked 75% of the time.
+  It could never be told apart from luck, however many times those cases were run.
+- **It takes more than a case or two to block.** A block can't be approved, so it has
+  to be clear that the agent got worse, and not just different. A harmless edit can
+  break one case and fix another. So a drop past the limit must also be bigger than
+  it would usually be if each case's change were as likely to go the other way (a
+  paired permutation test, at 1 in 8). Three broken cases with nothing improved are
+  enough. With one or two, a person decides. Without this, an edit that flips one
+  case in ten, half of them for the better, was blocked 30% of the time with 10
+  cases. Now it is 1%.
 - **Looking often needs stricter checks.** Every look is another chance for luck
   to pass as a real change. Each look uses the Pocock level for the planned
   number of rounds, so all looks together stay near 5%.
@@ -169,12 +179,13 @@ is pass / block / person, then the average number of runs, both versions togethe
 
 | Change | 10 cases | 20 cases | 50 cases |
 |---|---|---|---|
-| None | 74 / 1 / 26% (120) | 95 / 1 / 4% (164) | 99 / 0 / 1% (239) |
-| 5 points worse, within the limit | 19 / 12 / 68% (147) | 42 / 16 / 42% (252) | 76 / 11 / 13% (456) |
-| 10 points worse | 3 / 51 / 47% (136) | 4 / 68 / 29% (215) | 5 / 78 / 17% (372) |
-| 20 points worse | 0 / 95 / 5% (90) | 0 / 100 / 0% (113) | 0 / 100 / 0% (202) |
-| 1 case broken | 0 / 69 / 31% (120) | 0 / 10 / 90% (251) | 0 / 1 / 99% (291) |
-| 3 cases broken | 0 / 100 / 0% (54) | 0 / 100 / 0% (121) | 0 / 12 / 88% (487) |
+| None | 73 / 0 / 26% (121) | 95 / 1 / 4% (164) | 99 / 0 / 1% (239) |
+| 1 case in 10 flips, either way | 43 / 5 / 52% (105) | 35 / 9 / 56% (170) | 8 / 4 / 88% (298) |
+| 5 points worse, within the limit | 21 / 11 / 68% (147) | 42 / 15 / 43% (253) | 76 / 11 / 13% (456) |
+| 10 points worse | 3 / 50 / 47% (136) | 4 / 68 / 29% (215) | 5 / 78 / 17% (372) |
+| 20 points worse | 0 / 94 / 6% (91) | 0 / 100 / 0% (113) | 0 / 100 / 0% (202) |
+| 1 case broken | 0 / 11 / 89% (123) | 0 / 9 / 91% (252) | 0 / 1 / 99% (291) |
+| 3 cases broken | 0 / 95 / 5% (55) | 0 / 90 / 10% (123) | 0 / 12 / 88% (487) |
 
 `uv run python tests/simulate.py` prints this table, and the same for two other
 kinds of agent: one where every case is a little unsteady, which sends more changes

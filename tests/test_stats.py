@@ -2,9 +2,15 @@ from itertools import product
 from statistics import NormalDist
 
 import pytest
-from scipy.stats import t
+from scipy.stats import permutation_test, t
 
-from weighbridge.stats import chance_of_drop, chance_of_split, t_critical, tail_per_look
+from weighbridge.stats import (
+    chance_of_direction,
+    chance_of_drop,
+    chance_of_split,
+    t_critical,
+    tail_per_look,
+)
 
 
 @pytest.mark.parametrize("df", [1, 2.5, 7, 19, 60.3, 500])
@@ -30,6 +36,34 @@ def test_chance_of_drop_matches_counting_every_outcome():
     for drop in range(1, 5):
         ways = sum(sum(old) - sum(new) >= drop for old in flips for new in flips)
         assert chance_of_drop(4, drop) == pytest.approx(ways / 4**4)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [-1, -1, -1],
+        [-1, -1, -1, 0, 0.25, -0.25, 0.5],
+        [-0.37, 0.12, -0.05, -0.6, 0.31, -0.22, -0.4, 0.08],
+        [0.5, 0.25],
+    ],
+)
+def test_chance_of_direction_matches_scipy(changes):
+    exact = permutation_test(
+        (changes,), sum, permutation_type="samples", alternative="less", n_resamples=2**12
+    )
+    assert chance_of_direction(changes) == pytest.approx(exact.pvalue)
+
+
+def test_chance_of_direction_in_plain_numbers():
+    assert chance_of_direction([-1, -1, -1]) == 1 / 8
+    assert chance_of_direction([-1, -1]) == 1 / 4
+    assert chance_of_direction([0, 0]) == chance_of_direction([]) == 1
+
+
+def test_many_changes_use_an_approximation_that_agrees_with_the_exact_sum():
+    changes = [-0.5, 0.25, -0.25, 0.125, -1, 0.5] * 5
+    exact = chance_of_direction(changes)
+    assert chance_of_direction([*changes, 0.01]) == pytest.approx(exact, abs=0.015)
 
 
 def test_chance_of_split_matches_counting_every_outcome():

@@ -69,6 +69,19 @@ def breaks(broken):
     )
 
 
+def flips(share):
+    """Some cases that always passed never do now, and as many go the other way."""
+
+    def change(rng, rates):
+        old, new = list(rates), list(rates)
+        for i in range(len(rates)):
+            if rng.random() < share:
+                old[i], new[i] = rng.choice([(1.0, 0.0), (0.0, 1.0)])
+        return old, new
+
+    return change
+
+
 def outcomes(agent, count, change, trials=600, critical=False, seed=1):
     """How often each verdict comes up, and the average number of runs under "runs"."""
     rng = random.Random(seed)
@@ -82,6 +95,7 @@ def outcomes(agent, count, change, trials=600, critical=False, seed=1):
 
 CHANGES = {
     "None": unchanged,
+    "1 case in 10 flips, either way": flips(0.10),
     "5 points worse": worse_by(0.05),
     "10 points worse": worse_by(0.10),
     "20 points worse": worse_by(0.20),

@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .stats import chance_of_drop, chance_of_split, t_critical, tail_per_look
+from .stats import chance_of_direction, chance_of_drop, chance_of_split, t_critical, tail_per_look
 
 # With fewer cases than this, one odd case can swing the result, so the gate
 # may still block but never passes a change by itself.
@@ -20,6 +20,10 @@ MIN_CASES_TO_PASS = 8
 
 # A case that drops by this much keeps running after the rest of the suite stops.
 SUSPECT_DROP = 0.5
+
+# A block can't be approved, so one or two broken cases aren't enough for it. Three
+# are, if nothing got better: the chance of three coin flips all landing the same way.
+MAX_LUCK_TO_BLOCK = 1 / 8
 
 # How many cases may look broken by luck, on average, in a whole suite of the
 # most erratic cases there are. Real cases are steadier, so it's far less often.
@@ -153,7 +157,9 @@ def decide(
     if low > -limits.max_drop:
         return result(Verdict.PASS, f"A drop of {limit} or more is ruled out", high < 0)
     if high < 0 and average <= -limits.max_drop:
-        return result(Verdict.BLOCK, "The new version is clearly worse, and past the limit")
+        if chance_of_direction([case.change for case in cases.values()]) <= MAX_LUCK_TO_BLOCK:
+            return result(Verdict.BLOCK, "The new version is clearly worse, and past the limit")
+        return result(Verdict.REVIEW, "The new version is worse, but only in a few cases")
     if rounds < limits.max_rounds:
         return result(Verdict.CONTINUE, "Not clear yet")
     if high < 0:
@@ -204,9 +210,10 @@ def _clearly_more_often(rules: Sequence[BrokenRule], limits: Limits) -> BrokenRu
 
     An agent that sometimes slips will slip in the new version too, so a rule
     that both versions break about equally often says nothing about the change.
+    This is checked after every round, so luck gets half the usual room.
     """
     for rule in rules:
-        if chance_of_split(rule.new, rule.old) <= 1 - limits.confidence:
+        if chance_of_split(rule.new, rule.old) <= (1 - limits.confidence) / 2:
             return rule
     return None
 

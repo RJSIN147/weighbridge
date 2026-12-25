@@ -141,6 +141,26 @@ def chance_of_split(new: int, old: int) -> float:
     return float(ways / 2**total)
 
 
+def chance_of_direction(changes: Sequence[float]) -> float:
+    """How often the sum would be this low if each change were as likely to go the other way.
+
+    This is a paired permutation test. It needs no assumption about how changes are
+    distributed. Changes count in whole hundredths, which keeps the exact sum quick.
+    """
+    moved = [step for change in changes if (step := round(change * 100))]
+    if len(moved) > 30:
+        # By now the sum is very nearly normal.
+        return _NORMAL.cdf(sum(moved) / math.sqrt(sum(step * step for step in moved)))
+    chances = {0: 1.0}
+    for step in moved:
+        spread: dict[int, float] = {}
+        for total, chance in chances.items():
+            for end in (total + step, total - step):
+                spread[end] = spread.get(end, 0.0) + chance / 2
+        chances = spread
+    return math.fsum(chance for total, chance in chances.items() if total <= sum(moved))
+
+
 def chance_of_drop(runs: int, drop: float) -> float:
     """How often a case would lose at least `drop` passes in `runs` runs by luck alone.
 
