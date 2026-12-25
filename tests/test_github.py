@@ -1,11 +1,12 @@
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
 
 import pytest
 
-from weighbridge.evidence import Report, SideTotals
+from weighbridge.evidence import CaseChange, Report, RunView, SideTotals
 from weighbridge.github import handle_comment, marker, publish
 
 HEAD = "1a2b3c4d5e6f70819203a4b5c6d7e8f901234567"
@@ -127,6 +128,35 @@ def test_publishing_twice_updates_one_comment(github):
     assert [s["state"] for s in github.statuses] == ["success", "pending"]
 
 
+def test_the_summary_has_every_case_and_the_comment_links_to_it(github, monkeypatch):
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(github.folder / "summary.md"))
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    run = RunView(status="ok", score=0, reason="", output="hi", actions=[], failed=[])
+    case = {"input": "x", "baseline_scores": [1], "candidate_scores": [0], "broken": False}
+    worse = [CaseChange(id=f"c{i}", baseline=run, candidate=run, **case) for i in range(7)]
+    publish_data(github, report().model_copy(update={"worse": worse}).model_dump())
+    comment, summary = github.comments[0]["body"], (github.folder / "summary.md").read_text()
+    assert comment.count("<details>") == 5 and summary.count("<details>") == 7
+    link = "[page of this run](https://github.com/me/agent/actions/runs/42)"
+    assert f"The {link} shows every case." in comment and link not in summary
+
+
+def test_a_pause_says_how_to_go_on(github, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    data = report(verdict="paused", reason="The daily limit").model_dump()
+    publish_data(github, {**data, "resume_at": 1766671500})
+    body = github.comments[0]["body"]
+    link = "[page of this run](https://github.com/me/agent/actions/runs/42)"
+    assert f"To go on, choose **Re-run all jobs** on the {link}" in body
+    assert re.search(r"more runs from \d\d:\d\d [A-Z+0-9]+ on \d\d Dec", body)
+
+
+def test_a_block_says_that_it_cannot_be_approved(github):
+    publish_report(github, verdict="block", reason="Worse")
+    assert "A block can't be approved. Fix the change." in github.comments[0]["body"]
+    assert "/weighbridge" not in github.comments[0]["body"]
+
+
 def test_versions_are_named_after_their_branches(github):
     publish_report(github)
     assert "| Old: main (9f8e7d6) | New: kinder (1a2b3c4) |" in github.comments[0]["body"]
@@ -186,6 +216,12 @@ def test_a_person_decides(github, word, state):
         ("please approve", "maria", "No /weighbridge command"),
         # Copied from the report without filling it in.
         (f"/weighbridge approve {ID} your reason", "maria", "include the comparison's id and your"),
+        (
+            f"/weighbridge approve {ID} ok\n/weighbridge reject {ID} or not",
+            "maria",
+            "more than one decision",
+        ),
+        ("/weighbridge\napprove the change?", "maria", "No /weighbridge command"),
         # Showing how it works isn't deciding.
         (f"Like this:\n```\n/weighbridge approve {ID} ok\n```\nBut don't.", "maria", "No /weigh"),
         (f"~~~text\r\n/weighbridge approve {ID} ok", "maria", "No /weighbridge command"),
@@ -198,11 +234,32 @@ def test_bad_decisions_change_nothing(github, body, person, why):
     assert github.statuses[0]["state"] == "pending"
 
 
-def test_a_block_or_a_pause_cannot_be_approved(github):
-    for verdict in ("block", "paused"):
-        publish_report(github, verdict=verdict, reason="Worse")
-        assert "is waiting for a decision" in comment(github, f"/weighbridge approve {ID} ok")
-        assert github.statuses[0]["state"] != "success"
+def test_the_examples_in_the_report_work_once_a_reason_is_filled_in(github):
+    publish_report(github)
+    examples = re.findall(r"```\n(/weighbridge .*?)\n```", github.comments[0]["body"])
+    assert [example.split()[1] for example in examples] == ["approve", "reject"]
+    # Someone may paste both, and fill in only one.
+    comment(github, "\n".join([examples[0], examples[1].replace("your reason", "Too rude")]))
+    assert github.statuses[0]["description"] == f"Rejected by maria ({ID}): Too rude"
+
+
+def test_a_person_can_change_their_mind(github):
+    publish_report(github)
+    comment(github, f"/weighbridge approve {ID} looks fine")
+    comment(github, f"/weighbridge reject {ID} I had missed the second case")
+    assert [status["state"] for status in github.statuses] == ["failure", "success", "pending"]
+    body = github.comments[0]["body"]
+    assert "Rejected by maria" in body and "Approved" not in body
+
+
+@pytest.mark.parametrize(
+    ("verdict", "why"),
+    [("block", "A block can't be approved"), ("paused", "is waiting for a decision")],
+)
+def test_a_block_or_a_pause_cannot_be_approved(github, verdict, why):
+    publish_report(github, verdict=verdict, reason="Worse")
+    assert why in comment(github, f"/weighbridge approve {ID} ok")
+    assert github.statuses[0]["state"] != "success"
 
 
 def test_a_new_commit_needs_a_new_decision(github):

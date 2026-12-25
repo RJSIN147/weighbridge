@@ -24,13 +24,12 @@ from .dotenv import load_env_file
 from .evidence import (
     Report,
     build_report,
-    failed_cases,
     skipped_report,
     tools_never_called,
     usage_missing,
 )
 from .redact import redact
-from .report import count, for_terminal, points, render, render_try
+from .report import WORDS, Advice, count, for_terminal, points, render, render_try
 from .runner import Comparison, NothingWorks, Tried
 from .store import PersonDecision, Store
 from .versions import (
@@ -71,7 +70,6 @@ STARTER_CASES = """\
     output:
       contains: 30 days
 """
-
 
 STARTER_AGENT = """\
 # A stand-in that always gives the same answer. Call your own agent here instead.
@@ -249,8 +247,7 @@ def _try(args: argparse.Namespace) -> int:
         print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
         return EXIT_CODES["paused"]
     text = render_try(
-        failed_cases(suite, tried),
-        len(suite.cases),
+        skipped_report("first", suite, version, version, tried=tried),
         tools_never_called(suite, tried),
         usage_missing=usage_missing(suite, tried),
     )
@@ -327,8 +324,7 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
     report.old_files_problem = redact(old_files_problem, os.environ)
     store.save_comparison(report.id, report.verdict, report.model_dump_json())
     decision = store.last_decision(report.id)
-    text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
-    print(for_terminal(text))
+    print(for_terminal(render(report, _advice(report), decision=decision)))
     if args.json:
         args.json.write_text(report.model_dump_json(indent=2) + "\n")
     return _exit_code(report, decision)
@@ -390,10 +386,11 @@ def _exit_code(report: Report, decision: PersonDecision | None) -> int:
     return EXIT_CODES[report.verdict]
 
 
-def _how_to_decide(report: Report) -> str:
-    return (
-        f'Run `weighbridge approve {report.id} --reason "..."`'
-        f' or `weighbridge reject {report.id} --reason "..."`.'
+def _advice(report: Report) -> Advice:
+    return Advice(
+        decide=f'Run `weighbridge approve {report.id} --reason "..."`'
+        f' or `weighbridge reject {report.id} --reason "..."`.',
+        see_every_case=f"`weighbridge show {report.id}` shows every case.",
     )
 
 
@@ -446,11 +443,12 @@ def _history(args: argparse.Namespace) -> int:
         for id, created, text in store.find_comparisons():
             report = Report.model_validate_json(text)
             decision = store.last_decision(id)
-            verdict: str = report.verdict
+            verdict = WORDS[report.verdict]
             if decision:
                 verdict = "approved" if decision.approved else "rejected"
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(created))
-            print(f"{id}  {when}  {verdict:<9}  {report.baseline.label} → {report.candidate.label}")
+            labels = f"{report.baseline.label} → {report.candidate.label}"
+            print(f"{id}  {when}  {verdict:<14}  {labels}")
     finally:
         store.close()
     return 0
@@ -461,7 +459,7 @@ def _show(args: argparse.Namespace) -> int:
     try:
         report = _find(store, args.id)
         decision = store.last_decision(report.id)
-        text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
+        text = render(report, _advice(report), decision=decision, every_case=True)
         print(for_terminal(text))
     finally:
         store.close()
@@ -475,7 +473,8 @@ def _decide(args: argparse.Namespace) -> int:
     try:
         report = _find(store, args.id)
         if report.verdict != "review":
-            raise ConfigError(f"{report.id} doesn't need a person: its verdict is {report.verdict}")
+            verdict = WORDS[report.verdict]
+            raise ConfigError(f"{report.id} doesn't need a person: its verdict is {verdict}")
         store.add_decision(report.id, args.approved, _person(), args.reason.strip())
         print(f"{'Approved' if args.approved else 'Rejected'} {report.id}")
     finally:

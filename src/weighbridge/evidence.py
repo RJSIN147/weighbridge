@@ -19,6 +19,8 @@ from .runner import SIDES, Collected, Outcome, ScoredRun, Side, Tried, compariso
 from .versions import Version
 
 ReportVerdict = Literal["pass", "block", "review", "paused", "unchanged", "first"]
+# With a scorer, a run can get any score. When one run is all there is, this much is a pass.
+PASSED_FROM = 0.5
 SKIPPED: dict[ReportVerdict, str] = {
     "unchanged": "The agent's files, command and settings are the same in both versions",
     "first": "There is no old version to compare with. Comparisons start with the next change",
@@ -239,7 +241,7 @@ def failed_cases(suite: Suite, tried: Tried) -> list[FailedCase]:
     failed = [
         FailedCase(id=case.id, input=as_text(case.input), run=_view(tried.runs[case.id]))
         for case in suite.cases
-        if case.id in tried.runs and tried.runs[case.id].score.value < 1
+        if case.id in tried.runs and tried.runs[case.id].score.value < PASSED_FROM
     ]
     return [FailedCase.model_validate(redact_all(c.model_dump(), os.environ)) for c in failed]
 

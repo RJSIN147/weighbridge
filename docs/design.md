@@ -54,9 +54,9 @@ A version is a git ref or a folder. A ref is checked out into `.weighbridge/vers
 your working copy stays as it is. Only the five checkouts used last are kept, because each
 is a copy of the whole repository.
 
-Two versions are the same agent if their files, their commands and the variables in
-`agent.env` are. This decides whether there is anything to compare, and which saved runs
-still count, so the gate has to know exactly which files ran:
+Two versions are the same agent if their files and commands are. Then there is nothing to
+compare. Saved runs count for the same files, the same commands and the same values of the
+variables in `agent.env`. So the gate has to know exactly which files ran:
 
 - A checkout is put right before every comparison. An interrupted one used to look like
   an old version without an agent, and then any change passed.
@@ -291,8 +291,9 @@ On GitHub the `weighbridge` status stays pending until someone comments:
 
 - The id stands for one comparison, with exactly the runs in the report. A new push
   needs a new decision. Running the job again doesn't, unless the runs changed.
+- A later decision about the same comparison replaces the earlier one.
 - Commands in a code block or a quote don't count, and neither does an example that
-  was copied without giving a reason.
+  was copied without giving a reason. Two decisions in one comment don't count either.
 - Only people with write access can decide. Authors can't decide on their own
   pull request unless the project allows it.
 - Only a review can be approved. A block means the change needs fixing, or the

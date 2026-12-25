@@ -1,7 +1,8 @@
 # Every setting
 
-Only `version`, `agent.command` and `cases` are required. `weighbridge check` tells you about
-mistakes without running anything.
+Only `version`, `agent.command` and `cases` are required. `limits`, `runner` and `github` are shown
+with their defaults, and so is `timeout_seconds`. `weighbridge check` tells you about mistakes
+without running anything.
 
 Both files are read the way JSON is: dates, times such as 12:30, codes such as 02134, and words such
 as yes and no stay text. A name with nothing after it is a mistake.
@@ -15,7 +16,7 @@ version: 1
 
 agent:
   command: python3 agent.py    # started in the version's own folder
-  setup: uv sync               # run once per version before anything else
+  setup: uv sync               # run once per version before anything else, without a time limit
   paths: [agent.py, prompts]   # the agent's files; edits elsewhere don't start a comparison
                                # (default: every file in this folder that git doesn't ignore)
   env: [AGENT_TEMPERATURE]     # variables it reads; saved runs don't count for another value
@@ -45,11 +46,12 @@ runner:
 
 github:
   allow_author_decision: false # true if you work alone, so you can decide on your own changes
+                               # (counts once it is on the default branch)
 ```
 
 Each version is started the way its own `agent` section says. `budget` and `runner` are read from the
-new version. Everything else comes from the old one, so that a change can't loosen its own grading. To
-use the new version's cases and limits anyway, add `--grade-with candidate`.
+new version. Everything else comes from the old one, so that a change can't loosen its own grading.
+If a change needs new cases, merge those first. To try both together, add `--grade-with candidate`.
 
 Both versions get the same environment variables. So keep what you want to compare, such as the
 model's name, in a file and not in a variable. API keys can be in a `.env` file: the nearest one is
@@ -63,13 +65,34 @@ The gate learns what a run costs from the `usage` in your agent's answers. Witho
 counts as one request. Without a `budget`, runs only slow down after the provider has refused some,
 which can take two to four times as long.
 
+## What your agent gets and prints
+
+It gets one JSON object on stdin:
+
+| Field | What it is |
+|---|---|
+| `input` | The case's `input` |
+| `case`, `round` | The case's id, and which run of it this is |
+| `workdir` | A folder for this run only, with a copy of what is in the case's `fixture` |
+| `protocol` | 1. A later version of this format would have another number |
+
+It prints one JSON object on its last line of stdout. Only `output` is required:
+
+| Field | What it is |
+|---|---|
+| `output` | The answer: text, or any JSON |
+| `actions` | The tools it called, in order: `[{"tool": "get_order", "args": {"id": "A1"}}]` |
+| `state` | Anything else you want to check, such as what is in a fake database at the end |
+| `usage` | What this run used: `requests`, `input_tokens`, `output_tokens` and `cost_usd` |
+| `error` | Instead of an answer: `{"message": "...", "retryable": true, "retry_after": 30}`. If it is retryable, the run is repeated and never counts as wrong |
+
 ## cases.yaml
 
 ```yaml
 - id: refund-too-late
   input: I want a refund for the headphones I got in January.   # text, or any YAML value
   note: Bought 45 days ago. The limit is 30.                    # for people only
-  fixture: shop                # a folder copied to the run's working folder, `workdir`
+  fixture: shop                # a folder; each run gets a copy of what is in it as `workdir`
   expect:
     output:
       contains: ["30", sorry]  # all of these, in upper or lower case
@@ -92,7 +115,8 @@ which can take two to four times as long.
 ```
 
 `output` and files also take `equals`. A run passes if every check does. If there is a scorer, a run
-that passes gets the scorer's score.
+that passes gets the scorer's score. Where a case has only one run, in `try` and for the first
+version of an agent, a score of 0.5 counts as passed.
 
 ## Rules
 
@@ -105,7 +129,8 @@ that passes gets the scorer's score.
 | `order: [get_order, issue_refund]` | These happened in this order. Other calls in between are fine |
 | `only: [get_order, reply]` | Nothing else was called |
 
-`must_call` and `never` can be about certain arguments only: `with: {amount: {$gt: 200}}`.
+`must_call` and `never` can be about certain arguments only: `with: {amount: {$gt: 200}}`. So can
+`unless_before`: `{tool: get_order, with: {id: A1}}`.
 
 `never` rules are critical: if the new version breaks one clearly more often than the old one, the
 change is blocked whatever the scores say. Set `critical: true` or `critical: false` on any rule to
@@ -142,7 +167,7 @@ case mentions, or null):
 ```yaml
 scorer:
   type: command
-  command: python score.py
+  command: python3 score.py
   paths: [rubric.md]           # other files it reads; editing one scores the runs again
   timeout_seconds: 60
 ```
@@ -158,8 +183,8 @@ uv tool install "weighbridge[deepeval] @ git+https://github.com/RJSIN147/weighbr
 scorer:
   type: deepeval
   model: qwen/qwen3.8-27b
-  base_url: https://api.groq.com/openai/v1
-  api_key_env: GROQ_API_KEY
+  base_url: https://api.groq.com/openai/v1     # default: OpenAI's
+  api_key_env: GROQ_API_KEY                    # default: OPENAI_API_KEY
   metrics:
     - name: Polite
       steps: [Check that the reply is polite, even when it refuses.]
@@ -173,18 +198,30 @@ A judge that is often wrong hides part of a drop, so check with code what code c
 
 | Command | What it does |
 |---|---|
-| `init` | Writes starter files |
-| `check` | Checks the files, and says how many runs a comparison can take |
-| `try` | Runs your agent once on every case and shows what fails |
-| `compare` | Compares your working copy with `main` |
+| `init` | Writes starter files, with a stand-in for your agent |
+| `check` | Looks for mistakes in the files, and says how many runs a comparison can take |
+| `try` | Runs your agent once on every case and shows what fails. `try main` runs another version |
+| `compare` | Compares your working copy with `main`, or `master` if there is no `main` |
 | `compare --baseline HEAD~1` | Compares with another version: a commit, a branch or a folder. `./main` is a folder even if there is a branch called `main` |
+| `compare --candidate my-branch` | Compares another version than your working copy |
 | `compare --grade-with candidate` | Uses the new version's cases, rules, scorer and limits |
 | `compare --force` | Runs even if the agent didn't change, to see how much it varies |
-| `compare --json report.json` | Also writes the report as JSON |
-| `history`, `show` | Past comparisons |
-| `approve <id> --reason "..."`, `reject` | Your decision, when a comparison needs one |
+| `compare --json .weighbridge/report.json` | Also writes the report as JSON |
+| `history` | Lists the last 20 comparisons |
+| `show`, `show 5927` | Shows the last comparison, or the one whose id starts like this, with every case |
+| `approve <id> --reason "..."`, `reject` | Your decision, when a comparison needs one. A later one replaces it |
 
-Exit codes: 0 pass, 1 block, 2 a problem to fix, 3 needs a person, 75 paused.
+If you aren't in the agent's folder, say so before the command:
+`weighbridge --project agents/refunds compare`.
+
+`compare` ends with exit code 0 for a pass, 1 for a block, 2 for a problem to fix, 3 if it needs a
+person and 75 if it paused. Once a person has decided, the same comparison ends with 0 or 1. `try`
+ends with 0 even if cases fail.
+
+A pass can also mean that the agent didn't change, or that this is its first version and every case
+passes. With `--force`, two identical versions are compared like any others.
+
+Everything the gate saves is in `.weighbridge`, next to `weighbridge.yaml`. Git ignores that folder.
 
 Comparisons in the same folder take turns. If you edit the agent while it runs, the comparison stops
 and asks you to start again.

@@ -23,7 +23,7 @@ def test_a_worse_agent_blocks_and_shows_why(project, capsys):
     assert report["high"] < 0
     text = capsys.readouterr().out
     assert "⛔ Block" in text
-    assert "Cases that got worse" in text
+    assert "Cases that did worse" in text and "luck" not in text
     assert "failed: output contains 'right'" in text
 
 
@@ -90,6 +90,34 @@ def test_try_runs_every_case_once_and_a_comparison_reuses_it(project, capsys):
     assert len([call for call in project.calls("old") if call.endswith(" 1")]) == 12
 
 
+def test_try_says_when_a_change_could_not_pass_by_itself(project, capsys):
+    for failing, warns in ((4, False), (5, True)):
+        project.behave("old", cases={f"case-{i}": {"rate": 0} for i in range(failing)})
+        assert project.run("try", "old") == 0
+        text = capsys.readouterr().out
+        assert ("Until at least 8 cases pass, only a clearly better version" in text) == warns
+    project.cases = project.cases[:7]
+    project.save()
+    project.run("try", "old")
+    assert "With fewer than 8 cases, no change can pass" in capsys.readouterr().out
+
+
+def test_scores_in_between_count_as_passed_from_one_half(project, capsys):
+    """A scorer that never gives a full mark would otherwise fail every case."""
+    project.behave("old", actions=["fine"], cases={"case-3": {"actions": ["poor"]}})
+    (project.root / "old" / "score.py").write_text(
+        "import json, sys\n"
+        "[action] = json.load(sys.stdin)['result']['actions']\n"
+        "print(json.dumps({'score': 0.8 if action['tool'] == 'fine' else 0.4}))\n"
+    )
+    project.config["scorer"] = {"type": "command", "command": f"{sys.executable} score.py"}
+    project.save("old")
+    project.run("try", "old")
+    text = capsys.readouterr().out
+    assert "11 of 12 cases passed, in one run each. The average score is 77%." in text
+    assert "case-3" in text and "score 0.4" in text
+
+
 def test_try_says_when_the_budget_cannot_see_what_a_run_uses(project, capsys):
     project.config["budget"] = {"requests_per_day": 100}
     project.save()
@@ -154,7 +182,7 @@ def test_improvements_are_listed_when_nothing_got_worse(project, capsys):
     project.behave("old", cases={"case-4": {"rate": 0}})
     project.compare()
     text = capsys.readouterr().out
-    assert "Better: `case-4`" in text and "got worse" not in text
+    assert "Better: `case-4`" in text and "did worse" not in text
 
 
 def test_a_renamed_tool_that_a_rule_is_about_is_pointed_out(project, capsys):
@@ -197,20 +225,51 @@ def test_one_broken_case_goes_to_a_person_who_can_approve_it(project, capsys):
 
     assert project.run("approve", report["id"], "--reason", "that case is out of date") == 0
     calls = len(project.calls("new"))
+    capsys.readouterr()
     code, _ = project.compare()
     assert code == 0
-    assert "Approved by" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert "## ✅ Approved by" in text and "that case is out of date" in text
+    assert "Needs a person" not in text
     assert len(project.calls("new")) == calls
 
     assert project.run("reject", report["id"], "--reason", "changed my mind") == 0
     assert project.compare()[0] == 1
+    project.run("history")
+    assert "rejected" in capsys.readouterr().out
 
 
 def test_only_a_review_can_be_approved(project, capsys):
     project.behave("new", rate=0)
     _, report = project.compare()
+    assert "A block can't be approved" in capsys.readouterr().out
     assert project.run("approve", report["id"], "--reason", "please") == 2
     assert "doesn't need a person" in capsys.readouterr().err
+
+
+def test_show_has_every_case_and_history_the_same_words_as_the_report(project, capsys):
+    project.add_cases(28)
+    project.behave("new", cases={f"case-{i}": {"rate": 0.3} for i in range(7)})
+    _, report = project.compare()
+    [*shown, last] = [case["id"] for case in report["worse"]]
+    text = capsys.readouterr().out
+    assert len(shown) == 6 and f"{shown[0]}: passed" in text and f"{last}: passed" not in text
+    assert f"`weighbridge show {report['id']}` shows every case" in text
+    project.run("show")
+    text = capsys.readouterr().out
+    assert all(f"{case}: passed" in text for case in [*shown, last]) and "Also worse" not in text
+    project.behave("new", cases={"case-3": {"rate": 0}})
+    project.compare()
+    project.run("history")
+    assert "needs a person" in capsys.readouterr().out
+
+
+def test_cases_that_did_worse_in_a_pass_are_put_down_to_luck(project, capsys):
+    project.add_cases(28)
+    project.behave("new", cases={"case-3": {"fails_in": [1]}})
+    assert project.compare()[0] == 0
+    text = capsys.readouterr().out
+    assert "Cases that did worse (1)" in text and "small enough to be luck" in text
 
 
 def test_breaking_a_critical_rule_everywhere_blocks_after_one_round(project):

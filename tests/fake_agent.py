@@ -40,7 +40,7 @@ if plan.get("outages"):
         sys.exit()
 
 rng = random.Random(f"{plan.get('seed', 0)}:{case}:{number}")
-good = rng.random() < plan.get("rate", 1.0)
+good = rng.random() < plan.get("rate", 1.0) and number not in plan.get("fails_in", [])
 workdir = Path(request["workdir"])
 (workdir / "answer.txt").write_text("right" if good else "wrong")
 if plan.get("leaves_helper"):

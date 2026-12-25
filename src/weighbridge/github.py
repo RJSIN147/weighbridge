@@ -14,16 +14,19 @@ from typing import Any
 
 from .config import ConfigError
 from .evidence import Report
-from .report import DECIDE_END, DECIDE_START, code_block, render
+from .report import DECIDE_END, DECIDE_START, Advice, code_block, render
 
 CONTEXT = "weighbridge"
 NEEDS_PERSON = "Needs a person"
 WAITING = re.compile(rf"{NEEDS_PERSON} \(([0-9a-f]{{10}})\)")
 DECIDED = re.compile(r"(?:Approved|Rejected) by \S+ \(([0-9a-f]{10})\)")
-COMMAND = re.compile(r"^/weighbridge\s+(approve|reject)\b[ \t]*([0-9a-f]{10})?\b[ \t]*(.*)$", re.M)
+COMMAND = re.compile(
+    r"^/weighbridge[ \t]+(approve|reject)\b[ \t]*([0-9a-f]{10})?\b[ \t]*(.*)$", re.M
+)
 CODE_BLOCK = re.compile(r"^ {0,3}(`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^ {0,3}\1|\Z)", re.M | re.S)
 PLACEHOLDER = "your reason"
 MAX_COMMENT = 65_000  # GitHub refuses comments over 65,536 characters
+MAX_SUMMARY = 1_000_000  # and shows no summary over 1 MiB
 STATES = {
     "pass": "success",
     "unchanged": "success",
@@ -141,15 +144,16 @@ def publish(path: Path, project: str) -> int:
     latest = github.latest_commit(number) == commit
     data = json.loads(path.read_text()) if path.exists() else {"problem": "See the job log."}
 
-    def show(text: str) -> None:
-        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with open(summary, "a") as file:
-                file.write(text)
+    def show(text: str, summary: str) -> None:
+        if file := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(file, "ab") as stream:
+                stream.write(summary.encode()[:MAX_SUMMARY])
         if latest:
             github.put_report_comment(number, project, text, commit)
 
     if "problem" in data:
-        show(f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n")
+        text = f"## ⚠️ Couldn't compare the versions\n\n{code_block(data['problem'])}\n"
+        show(text, text)
         github.set_status(commit, project, "error", "Couldn't compare the versions")
         return 2
 
@@ -163,15 +167,31 @@ def publish(path: Path, project: str) -> int:
     if report.baseline.label == pull["base"]["sha"][:7]:
         report.baseline.label = f"{pull['base']['ref']} ({report.baseline.label})"
     report.candidate.label = f"{pull['head']['ref']} ({commit[:7]})"
-    examples = "\n".join(
-        f"/weighbridge {word} {report.id} {PLACEHOLDER}" for word in ("approve", "reject")
+    advice = _advice(report, github)
+    show(
+        render(report, advice, project=project),
+        render(report, advice, project=project, every_case=True),
     )
-    how = f"Someone with write access can comment:\n\n```\n{examples}\n```"
-    show(render(report, how_to_decide=how, project=project))
     prefix = {"review": f"{NEEDS_PERSON} ({report.id}): ", "paused": "Paused: "}
     description = prefix.get(report.verdict, "") + report.reason
     github.set_status(commit, project, STATES[report.verdict], description)
     return 1 if report.verdict == "block" else 0
+
+
+def _advice(report: Report, github: GitHub) -> Advice:
+    page = "page of this run"
+    if run := os.environ.get("GITHUB_RUN_ID"):
+        server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        page = f"[{page}]({server}/{github.repository}/actions/runs/{run})"
+    command = f"```\n/weighbridge {{}} {report.id} {PLACEHOLDER}\n```"
+    return Advice(
+        decide="Look at the runs above, then comment with your reason. This takes write access."
+        " Authors can't decide on their own pull request, unless the project allows it.\n\n"
+        f"To let the change through:\n\n{command.format('approve')}\n\n"
+        f"To stop it:\n\n{command.format('reject')}",
+        resume=f"Finished runs are saved. To go on, choose **Re-run all jobs** on the {page}.",
+        see_every_case=f"The {page} shows every case.",
+    )
 
 
 def handle_comment(allow_author: Callable[[str], bool]) -> str:
@@ -184,10 +204,12 @@ def handle_comment(allow_author: Callable[[str], bool]) -> str:
     if not comment or "pull_request" not in issue or comment["user"]["type"] == "Bot":
         return "Not a comment by a person on a pull request"
     # Someone who shows how to approve, in a code block, isn't approving.
-    found = COMMAND.search(CODE_BLOCK.sub("", comment["body"].replace("\r\n", "\n")))
-    if not found:
+    text = CODE_BLOCK.sub("", comment["body"].replace("\r\n", "\n"))
+    commands = [(word, id, why.strip()) for word, id, why in COMMAND.findall(text)]
+    if not commands:
         return "No /weighbridge command in the comment"
-    word, comparison, reason = found[1], found[2], found[3].strip()
+    # Someone who pasted both examples from the report has filled in only one.
+    complete = [found for found in commands if found[1] and found[2] not in ("", PLACEHOLDER)]
     person, number = comment["user"]["login"], issue["number"]
     github = GitHub.from_env()
 
@@ -201,20 +223,34 @@ def handle_comment(allow_author: Callable[[str], bool]) -> str:
         return f"{person} doesn't have write access"
     pull = github.call("GET", f"/pulls/{number}")
     head = pull["head"]["sha"]
-    waiting = {
+    statuses = github.statuses(head)
+    # Also what was decided before, because people change their minds.
+    open_to_people = {
         match[1]: name
-        for name, (state, text) in github.statuses(head).items()
-        if state == "pending" and (match := WAITING.match(text))
+        for pattern in (WAITING, DECIDED)
+        for name, (_, text) in statuses.items()
+        if (match := pattern.match(text))
     }
-    if not waiting:
+    if not open_to_people:
+        if any(state == "failure" for state, _ in statuses.values()):
+            return refuse(
+                "A block can't be approved. Fix the change. If a case or a limit is wrong instead,"
+                " correct that first, in a pull request of its own."
+            )
         return refuse(f"Nothing on the latest commit, `{head[:7]}`, is waiting for a decision.")
-    if not comparison or reason in ("", PLACEHOLDER):
-        example = f"/weighbridge {word} {next(iter(waiting))} why"
+    if not complete:
+        example = f"/weighbridge {commands[0][0]} {next(iter(open_to_people))} why"
         return refuse(f"Please include the comparison's id and your reason: `{example}`.")
-    if comparison not in waiting:
-        ids = " or ".join(f"`{id}`" for id in waiting)
+    if len(complete) > 1:
+        return refuse(
+            "There is more than one decision in your comment, so none of them counted."
+            " Please write one comment for each."
+        )
+    word, comparison, reason = complete[0]
+    if comparison not in open_to_people:
+        ids = " or ".join(f"`{id}`" for id in open_to_people)
         return refuse(f"`{comparison}` isn't waiting for a decision. The latest is {ids}.")
-    name = waiting[comparison]
+    name = open_to_people[comparison]
     project = "." if name == CONTEXT else name.removeprefix(f"{CONTEXT} (").removesuffix(")")
     if pull["user"]["login"] == person and not allow_author(project):
         return refuse(

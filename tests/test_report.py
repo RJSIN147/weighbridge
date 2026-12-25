@@ -91,6 +91,7 @@ def test_control_characters_are_removed():
 
 def test_terminal_text_has_no_tags_but_keeps_agent_output():
     text = for_terminal(
-        "<details>\n<summary><code>a</code>: 1\\_2</summary>\n```text\n<sub>\\_\n```"
+        "<details>\n<summary><code>a</code>: 1\\_2</summary>\n**So:** 2\\*\\*3\n"
+        "```text\n<sub>\\_ **\n```"
     )
-    assert text == "\na: 1_2\n```text\n<sub>\\_\n```\n"
+    assert text == "\na: 1_2\nSo: 2**3\n```text\n<sub>\\_ **\n```\n"

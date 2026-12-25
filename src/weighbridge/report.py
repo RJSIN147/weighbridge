@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from dataclasses import dataclass
 
-from .evidence import CaseChange, FailedCase, Report, RunView
+from .decide import MIN_CASES_TO_PASS
+from .evidence import CaseChange, Report, RunView
 from .matching import as_text
 from .store import PersonDecision
 
@@ -18,55 +20,93 @@ HEADLINES = {
     "unchanged": "✅ Pass: the agent didn't change",
     "first": "✅ Pass: first version of the agent",
 }
+# The same in a list.
+WORDS = {
+    "pass": "pass",
+    "block": "block",
+    "review": "needs a person",
+    "paused": "paused",
+    "unchanged": "didn't change",
+    "first": "first version",
+}
 MAX_CASES_SHOWN = 5
 MAX_NAMES = 20
 DECIDE_START, DECIDE_END = "<!-- decide -->", "<!-- /decide -->"
 
 
+@dataclass(frozen=True)
+class Advice:
+    """What a reader can do next. That depends on where the report is shown."""
+
+    decide: str = ""
+    resume: str = "Finished runs are saved, so running this again carries on from here."
+    see_every_case: str = ""
+
+
 def render(
     report: Report,
+    advice: Advice | None = None,
     *,
     decision: PersonDecision | None = None,
-    how_to_decide: str = "",
     project: str = ".",
+    every_case: bool = False,
 ) -> str:
     """The report as Markdown. Agent output is untrusted, so it only appears in code."""
-    where = f" in {_code(project)}" if project != "." else ""
-    lines = [f"## {HEADLINES[report.verdict]}{where}", ""]
+    advice = advice or Advice()
+    shown = None if every_case else MAX_CASES_SHOWN
+    headline = HEADLINES[report.verdict]
     if decision:
-        word = "Approved" if decision.approved else "Rejected"
-        lines += [f"**{word} by {_plain(decision.person)}:** {_plain(decision.reason)}", ""]
-    lines += [f"{_plain(report.reason[:1].upper() + report.reason[1:]).rstrip('.')}.", ""]
+        word = "✅ Approved" if decision.approved else "⛔ Rejected"
+        headline = f"{word} by {_plain(decision.person)}"
+    where = f" in {_code(project)}" if project != "." else ""
+    lines = [f"## {headline}{where}", ""]
+    reason = f"{_plain(report.reason[:1].upper() + report.reason[1:]).rstrip('.')}."
+    if decision:
+        lines += [f"**Why:** {_plain(decision.reason)}", ""]
+        reason = f"**What the gate found:** {reason}"
+    lines += [reason, ""]
     if report.verdict == "paused":
-        lines += [_when_to_resume(report), ""]
+        lines += [_when_to_resume(report, advice.resume), ""]
+    if report.verdict == "block":
+        lines += [
+            "A block can't be approved. Fix the change. If a case or a limit is wrong instead,"
+            " correct that first, in a change of its own.",
+            "",
+        ]
     for note in _notes(report):
         lines += [f"> {note}", ""]
     if report.change is not None:
         lines += _numbers(report)
     if report.broken_rules:
         lines += _broken_rules(report)
-    lines += _changed(report)
+    lines += _changed(report, shown)
     if report.hopeless:
         names = _names(report.hopeless)
         lines += [f"Neither version ever passes {names}. Check that the case is right.", ""]
     if report.failing or report.verdict == "first":
-        lines += _tried(report.failing[:MAX_CASES_SHOWN], len(report.failing), report.cases)
-        if len(report.failing) > MAX_CASES_SHOWN:
-            others = [case.id for case in report.failing[MAX_CASES_SHOWN:]]
-            lines += [f"Also failed: {_names(others)}", ""]
+        lines += _tried(report, shown)
+    if advice.see_every_case and shown and max(len(report.worse), len(report.failing)) > shown:
+        lines += [advice.see_every_case, ""]
     if report.tools:
         lines += _tools(report)
-    if report.verdict == "review" and decision is None and how_to_decide:
-        lines += [DECIDE_START, "### Decide", "", how_to_decide, "", DECIDE_END, ""]
+    if report.verdict == "review" and decision is None and advice.decide:
+        lines += [DECIDE_START, "### Decide", "", advice.decide, "", DECIDE_END, ""]
     lines += [f"<sub>Comparison `{report.id}`, {_runs(report)}</sub>"]
     return "\n".join(lines) + "\n"
 
 
-def render_try(
-    failing: list[FailedCase], total: int, never_called: list[str], *, usage_missing: bool = False
-) -> str:
+def render_try(report: Report, never_called: list[str], *, usage_missing: bool = False) -> str:
     """What one run per case showed."""
-    lines = _tried(failing, len(failing), total)
+    lines = _tried(report, None)
+    if report.cases < MIN_CASES_TO_PASS:
+        few = f"With fewer than {MIN_CASES_TO_PASS} cases, no change can pass without a person."
+        lines += [few, ""]
+    elif report.cases - len(report.failing) < MIN_CASES_TO_PASS:
+        lines += [
+            f"Until at least {MIN_CASES_TO_PASS} cases pass, only a clearly better version can"
+            " pass without a person.",
+            "",
+        ]
     if never_called:
         lines += [
             f"No run called {_names(never_called)}, which your rules mention. That's fine for"
@@ -92,7 +132,7 @@ def for_terminal(markdown: str) -> str:
         elif fence:
             fence = "" if line == fence else fence
         else:
-            line = re.sub(r"</?(details|summary|code|sub)>|<!--.*?-->", "", line)
+            line = re.sub(r"</?(details|summary|code|sub)>|<!--.*?-->|(?<!\\)\*\*", "", line)
             line = re.sub(r"\\([\\`*_\[\]<>|~#&])", r"\1", line)
         lines.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)) + "\n"
@@ -120,7 +160,8 @@ def _notes(report: Report) -> list[str]:
     if report.grading_edited:
         notes.append(
             "This change also edits the cases, rules, scorer or limits."
-            " The old version's copy was used to judge it."
+            " The old version's copy was used to judge it. If the agent needs the new one,"
+            " merge that first."
         )
     if report.old_files_problem:
         notes.append(
@@ -149,11 +190,17 @@ def _names(items: list[str]) -> str:
     return " and ".join([", ".join(shown[:-1]), shown[-1]] if len(shown) > 1 else shown)
 
 
-def _tried(shown: list[FailedCase], failed: int, total: int) -> list[str]:
+def _tried(report: Report, shown: int | None) -> list[str]:
     """One run per case, with the ones that failed."""
-    lines = [f"**{total - failed} of {count(total, 'case')} passed**, in one run each.", ""]
-    for case in shown:
+    passed = report.cases - len(report.failing)
+    text = f"**{passed} of {count(report.cases, 'case')} passed**, in one run each."
+    if abs(report.candidate.score - passed / report.cases) > 0.001:
+        text += f" The average score is {report.candidate.score:.0%}."
+    lines = [text, ""]
+    for case in report.failing[:shown]:
         lines += _details(f"<code>{case.id}</code>", case.input, {"What it did": case.run})
+    if others := [case.id for case in report.failing[len(report.failing[:shown]) :]]:
+        lines += [f"Also failed: {_names(others)}", ""]
     return lines
 
 
@@ -192,7 +239,7 @@ def _time(seconds: float) -> str:
 
 def _likely(low: float, high: float, limit: float) -> str:
     if (low, high) == (-1, 1):
-        return "That is too few runs to tell a change from luck."
+        return "That is too little to say anything about the agent as a whole."
     worst, best = points(low, limit), points(high, limit)
     return f"Runs vary, so the true change is likely between {worst} and {best}."
 
@@ -214,11 +261,13 @@ def _broken_rules(report: Report) -> list[str]:
     return [*lines, ""]
 
 
-def _changed(report: Report) -> list[str]:
-    lines = [f"### Cases that got worse ({len(report.worse)})", ""] if report.worse else []
-    for case in report.worse[:MAX_CASES_SHOWN]:
+def _changed(report: Report, shown: int | None) -> list[str]:
+    lines = [f"### Cases that did worse ({len(report.worse)})", ""] if report.worse else []
+    if report.worse and report.verdict == "pass":
+        lines += ["Each of these drops is small enough to be luck.", ""]
+    for case in report.worse[:shown]:
         lines += _case(case)
-    if others := [case.id for case in report.worse[MAX_CASES_SHOWN:]]:
+    if others := [case.id for case in report.worse[len(report.worse[:shown]) :]]:
         lines += [f"Also worse: {_names(others)}", ""]
     if report.better:
         lines += [f"Better: {_names(report.better)}", ""]
@@ -273,10 +322,9 @@ def _tools(report: Report) -> list[str]:
     return [*lines, ""]
 
 
-def _when_to_resume(report: Report) -> str:
-    text = "Finished runs are saved, so running this again carries on from here."
+def _when_to_resume(report: Report, text: str) -> str:
     if report.resume_at:
-        when = time.strftime("%H:%M on %d %b", time.localtime(report.resume_at))
+        when = time.strftime("%H:%M %Z on %d %b", time.localtime(report.resume_at))
         text += f" The limit should allow more runs from {when}."
     return text
 
@@ -284,13 +332,13 @@ def _when_to_resume(report: Report) -> str:
 def _runs(report: Report) -> str:
     total = report.baseline.runs + report.candidate.runs + report.extra_runs
     if not total:
-        return "no runs used" if not report.fresh_runs else f"{report.fresh_runs} runs so far"
+        return f"{count(report.fresh_runs, 'run')} so far" if report.fresh_runs else "no runs"
     rounds = f"{count(report.rounds, 'round')}, " if report.rounds else ""
-    text = f"{count(report.cases, 'case')}, {rounds}{total} runs"
+    text = f"{count(report.cases, 'case')}, {rounds}{count(total, 'run')}"
     if report.rechecked:
         text += f" ({report.extra_runs} extra for {count(len(report.rechecked), 'case')})"
     saved = total - report.fresh_runs
-    return text + (f", {saved} of them saved from before" if saved > 0 else "")
+    return text + (f", {saved} of them from before" if saved > 0 else "")
 
 
 def count(number: int, noun: str) -> str:

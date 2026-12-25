@@ -14,11 +14,6 @@ stops as soon as the answer is clear.
 | 🔎 Needs a person | The runs don't settle it, or only a case or two broke. You get the evidence and approve or reject |
 | ⏸️ Paused | An API limit was hit. Finished runs are saved and the next run carries on |
 
-On real pull requests, it looks like this:
-[pass](https://github.com/RJSIN147/weighbridge/pull/1),
-[block](https://github.com/RJSIN147/weighbridge/pull/2),
-[needs a person](https://github.com/RJSIN147/weighbridge/pull/3).
-
 ## What it found on a real agent
 
 [examples/support_agent](examples/support_agent) is a refund agent running on Groq's free tier, with
@@ -65,8 +60,8 @@ weighbridge try        # runs your agent once on every case
 weighbridge compare    # compares your working copy with main
 ```
 
-To see every verdict in a few seconds without an API key, clone this repository and try the
-[practice agent](examples/practice_agent), which makes mistakes at a known rate:
+To see a pass, a block and one for a person in a few seconds, without an API key, clone this
+repository and try the [practice agent](examples/practice_agent). It makes mistakes at a known rate:
 
 ```sh
 examples/try_change.sh practice_agent careless
@@ -99,6 +94,9 @@ counts as a wrong answer. Any other crash counts against the version that crashe
 Each version runs in its own folder, so it can have its own dependencies. If they need installing,
 add a `setup` command such as `uv sync`. It runs once in each version's folder, including your
 working copy, so it has to be safe to repeat.
+
+Both versions get the same environment variables. So keep what you want to compare, such as the
+model's name, in a file and not in a variable.
 
 The gate doesn't sandbox your agent. Point its tools at fakes, as the example does.
 
@@ -138,8 +136,9 @@ scorer:                           # needs the deepeval extra
 
 ## When it needs a person
 
-The report shows the likely size of the change, each case that got worse with both versions' runs
-side by side, and changes in tool use, tokens and time. Then you decide:
+The report shows the likely size of the change, and changes in tool use, tokens and time. For each
+case that did worse, it puts the old version's best run next to the new version's worst. Then you
+decide:
 
 ```sh
 weighbridge approve 5927cdef52 --reason "Both failures are wording only"
@@ -152,8 +151,8 @@ On a pull request, comment instead. The report has the line to copy:
 ```
 
 The id stands for one comparison, so a new push needs a new decision. It takes write access, and
-authors can't approve their own pull request unless the project allows it. A block can't be
-approved.
+authors can't decide on their own pull request unless the project allows it. A block can't be
+approved: fix the change, or first correct the case or limit that is wrong.
 
 ## Use it on GitHub
 
@@ -167,18 +166,23 @@ Good to know:
 - If you work alone, set `github: {allow_author_decision: true}` in `weighbridge.yaml`. Otherwise
   nobody can approve your changes.
 - Pull requests from forks aren't compared, because GitHub doesn't give them your API key.
-- With several agents in one repository, use the action once for each, with its folder as `project`.
+- If a comparison pauses, run the job again once the limit allows it. The report says when, and links
+  to the page. It carries on where it stopped.
+- With several agents in one repository, give each a job of its own, with its folder as `project`.
   Each gets its own report and its own status, such as `weighbridge (agents/refunds)`.
 - Cases, rules and limits are read from the old version, so a pull request can't change its own
-  grading. The report says so when one tries. This guards against mistakes, not against a teammate
-  who wants to cheat: the new version's code runs on the same machine as the gate.
+  grading. The report says so when one tries. If a change needs new cases, merge those first. This
+  guards against mistakes, not against a teammate who wants to cheat: the new version's code runs on
+  the same machine as the gate.
 
 ## Limits worth knowing
 
 - A pass means "not much worse", not "no worse". With 20 cases, an edit that costs 5 points passes
-  about as often as it goes to a person. Lower `max_drop` or add cases if that matters to you.
+  42% of the time, goes to a person 43% and is blocked 15%. Lower `max_drop` or add cases if that
+  matters to you.
 - With 10 cases, a quarter of harmless edits need a person. With 50, hardly any do.
-- With fewer than 8 cases it can block, but never passes by itself.
+- With fewer than 8 cases, no change passes by itself. Cases that the old version never passes don't
+  count, unless the new version is clearly better.
 - A verdict is only as good as your cases.
 
 ## Development
