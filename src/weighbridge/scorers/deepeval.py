@@ -9,6 +9,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from typing import Any
 
 from ..budget import TryLater
@@ -51,12 +52,14 @@ def deepeval_scorer(settings: DeepEvalScorer) -> ScoreFunction:
 
     judge = Judge()
 
-    def score(case: Case, result: AgentResult) -> tuple[float, str]:
+    def score(
+        case: Case, result: AgentResult, files: Mapping[str, str | None]
+    ) -> tuple[float, str]:
         actions = [{"tool": action.tool, "args": action.args} for action in result.actions]
-        test_case = LLMTestCase(
-            input=as_text(case.input),
-            actual_output=f"{as_text(result.output)}\n\nActions taken: {json.dumps(actions)}",
-        )
+        seen = f"{as_text(result.output)}\n\nActions taken: {json.dumps(actions)}"
+        if files:
+            seen += f"\n\nFiles left behind: {json.dumps(files, ensure_ascii=False)}"
+        test_case = LLMTestCase(input=as_text(case.input), actual_output=seen)
         values, reasons = [], []
         for wanted in settings.metrics:
             metric = GEval(

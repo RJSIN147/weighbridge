@@ -605,10 +605,14 @@ def test_a_command_scorer(project):
     scorer = project.root / "old" / "score.py"
     scorer.write_text(
         "import json, sys\n"
-        "result = json.load(sys.stdin)['result']\n"
-        "tools = [a['tool'] for a in result['actions']]\n"
+        "run = json.load(sys.stdin)\n"
+        "assert run['case']['input'].startswith('question')\n"
+        "assert run['files'] == {'answer.txt': 'right', 'gone.txt': None}\n"
+        "tools = [a['tool'] for a in run['result']['actions']]\n"
         "print(json.dumps({'score': 0.5 if 'shout' in tools else 1, 'reason': 'tone'}))\n"
     )
+    for case in project.cases:
+        case["expect"]["files"] = {"answer.txt": {}, "gone.txt": {"exists": False}}
     project.config["scorer"] = {"type": "command", "command": f"{sys.executable} score.py"}
     project.save("old")
     project.behave("new", actions=["shout"])

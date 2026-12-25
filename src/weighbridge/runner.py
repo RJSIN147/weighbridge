@@ -436,7 +436,9 @@ class Comparison:
         scorer = self._scorer
         if scorer is None:
             return Score(1.0, checks, "")
-        value, reason = self._judge_pacer.run(lambda: (scorer(case, run.result), Usage()))
+        value, reason = self._judge_pacer.run(
+            lambda: (scorer(case, run.result, run.files), Usage())
+        )
         self._suite.check_scorer_unedited()
         return Score(value, checks, reason)
 

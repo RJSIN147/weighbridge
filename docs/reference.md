@@ -79,6 +79,7 @@ which can take two to four times as long.
     files:                     # what it left in `workdir`
       reply.txt: {contains: sorry}               # takes the same checks as text output
       refund.json: {exists: false}
+      log.txt: {}                                # only has to be there
   rules:                       # apply to this case only
     - never: issue_refund
       unless_before: check_date
@@ -133,8 +134,10 @@ Several can go together: `{$gte: 10, $lt: 20}`.
 
 ## Scorers
 
-For what code can't check. A command of your own gets the case and the result as JSON on stdin, and
-prints `{"score": 0.8, "reason": "..."}`:
+For what code can't check. A command of your own gets one JSON object on stdin, and prints
+`{"score": 0.8, "reason": "..."}` on its last line. It gets `case` (everything in the case file),
+`result` (the agent's `output`, `actions` and `state`) and `files` (the text of each file that the
+case mentions, or null):
 
 ```yaml
 scorer:

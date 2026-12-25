@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..config import Case, CommandScorer, Suite
 from ..process import ProcessGroup
 from ..protocol import AgentResult
 
-# Returns a score from 0 to 1 and the reason for it. Raises TryLater if it can't answer now.
-ScoreFunction = Callable[[Case, AgentResult], tuple[float, str]]
+# Gets the case, the agent's result and the files that the case mentions. Returns a score from
+# 0 to 1 and the reason for it. Raises TryLater if it can't answer now.
+ScoreFunction = Callable[[Case, AgentResult, Mapping[str, str | None]], tuple[float, str]]
 
 
 def build_scorer(suite: Suite, processes: ProcessGroup) -> ScoreFunction | None:

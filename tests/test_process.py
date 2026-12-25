@@ -106,7 +106,8 @@ def test_an_error_is_read_as_well_as_possible(error, message, retryable, after):
 def score(folder, printed):
     (folder / "reply.txt").write_text(printed)
     settings = CommandScorer(type="command", command="cat reply.txt")
-    return command_scorer(settings, folder, ProcessGroup())(Case(id="a", input=""), AgentResult())
+    scorer = command_scorer(settings, folder, ProcessGroup())
+    return scorer(Case(id="a", input=""), AgentResult(), {})
 
 
 @pytest.mark.parametrize(

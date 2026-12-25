@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 from ..budget import TryLater
@@ -14,11 +15,14 @@ from . import ScoreFunction
 
 
 def command_scorer(settings: CommandScorer, root: Path, processes: ProcessGroup) -> ScoreFunction:
-    def score(case: Case, result: AgentResult) -> tuple[float, str]:
+    def score(
+        case: Case, result: AgentResult, files: Mapping[str, str | None]
+    ) -> tuple[float, str]:
         request = json.dumps(
             {
                 "case": case.model_dump(by_alias=True),
                 "result": result.model_dump(exclude={"error", "usage"}),
+                "files": files,
             }
         )
         try:

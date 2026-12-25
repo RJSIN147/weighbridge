@@ -59,14 +59,14 @@ def score(judge, **settings):
         )
     )
     result = AgentResult.model_validate({"output": "Sure!", "actions": [{"tool": "refund"}]})
-    return scorer(Case(id="a", input="Refund me"), result)
+    return scorer(Case(id="a", input="Refund me"), result, {"letter.txt": "Dear Maria"})
 
 
-def test_the_judge_sees_the_reply_and_the_actions(judge):
+def test_the_judge_sees_the_reply_the_actions_and_the_files(judge):
     value, reason = score(judge)
     assert value == pytest.approx(0.8)
     assert reason == "Tone 0.80: fine"
-    assert "Sure!" in judge["seen"][0] and "refund" in judge["seen"][0]
+    assert all(text in judge["seen"][0] for text in ("Sure!", "refund", "letter.txt", "Dear Maria"))
 
 
 def test_pass_at_turns_the_score_into_pass_or_fail(judge):
