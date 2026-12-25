@@ -199,7 +199,6 @@ def _likely(low: float, high: float, limit: float) -> str:
 
 def _broken_rules(report: Report) -> list[str]:
     """Counts every run, because extra runs are how a broken rule gets confirmed."""
-    runs = report.baseline.runs + report.extra_runs // 2
     lines = [
         "### Critical rules broken",
         "",
@@ -207,8 +206,8 @@ def _broken_rules(report: Report) -> list[str]:
         "|---|---|---|---|",
     ]
     lines += [
-        f"| {_code(item.rule)} | {item.baseline_runs} of {runs} runs"
-        f" | {item.candidate_runs} of {runs} runs"
+        f"| {_code(item.rule)} | {item.baseline_runs} of {_count(item.baseline_checked, 'run')}"
+        f" | {item.candidate_runs} of {_count(item.candidate_checked, 'run')}"
         f" | {_names(item.cases) or 'none'} |"
         for item in report.broken_rules
     ]

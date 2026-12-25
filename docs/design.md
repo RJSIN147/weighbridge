@@ -124,15 +124,22 @@ gate also counts how many runs of each version broke it:
 | No more often | Shown in the report only |
 
 "Clearly" means that luck would split the broken runs this unevenly less than 2.5%
-of the time. Six against none is enough. That is half of the usual 5%, because the
-rule is checked after every round.
+of the time (Fisher's exact test, over the runs in which the rule was checked). A rule
+that is about one case is clear after 4 of 4 runs against 0 of 4. A rule for the whole
+suite takes five or six broken runs against none. The level is half of the usual 5%,
+because the rule is checked after every round. If several rules were broken, they share
+it, because each is another chance for luck.
 
-Two earlier versions of this rule were wrong. The first blocked on one broken run,
-the second on two if the old version had none. Real runs showed the problem. A
-friendlier prompt for the example agent was blocked for refunding an order it
-shouldn't have. With more runs, the old prompt turned out to do that just as often:
-2 of 48 runs each. In a simulation of that agent, one harmless edit in six was
-blocked this way.
+Three earlier versions of this rule were wrong:
+
+- The first blocked on one broken run, the second on two if the old version had none.
+  Real runs showed the problem. A friendlier prompt for the example agent was blocked for
+  refunding an order it shouldn't have. With more runs, the old prompt turned out to do
+  that just as often: 2 of 48 runs each. In a simulation of that agent, one harmless edit
+  in six was blocked this way.
+- The third looked at the broken runs only, and not at how many there could have been. It
+  took six against none, so with 5 rounds a rule about one case could never block, even if
+  the new version broke it every time.
 
 The report also shows how tool use changed between versions. That is evidence
 only, since different isn't always worse.

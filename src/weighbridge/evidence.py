@@ -67,11 +67,16 @@ class ToolChange(BaseModel):
 
 
 class RuleChange(BaseModel):
-    """How many runs broke a critical rule, and the cases where the new version did so more."""
+    """How many of the runs it was checked in broke a critical rule.
+
+    `cases` are those where the new version did so more often.
+    """
 
     rule: str
     baseline_runs: int
+    baseline_checked: int = 0
     candidate_runs: int
+    candidate_checked: int = 0
     cases: list[str]
 
 
@@ -168,7 +173,9 @@ def build_report(suite: Suite, baseline: Version, candidate: Version, outcome: O
             RuleChange(
                 rule=item.rule,
                 baseline_runs=item.old,
+                baseline_checked=item.old_runs,
                 candidate_runs=item.new,
+                candidate_checked=item.new_runs,
                 cases=list(item.worse_cases),
             )
             for item in outcome.broken_rules

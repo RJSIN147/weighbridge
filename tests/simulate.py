@@ -12,10 +12,11 @@ from itertools import product
 from weighbridge.decide import BrokenRule, CaseScores, Limits, Verdict, decide, settle, suspects
 
 
-def play(rng, old_rates, new_rates, limits, critical=False):
+def play(rng, old_rates, new_rates, limits, critical=""):
     """One comparison, the way the runner does it. Returns the verdict and the runs it took.
 
-    `critical` makes every failed run also break a critical rule.
+    `critical` makes every failed run also break a critical rule: "one" for all cases, or
+    one for "each" case.
     """
     old, new = [[] for _ in old_rates], [[] for _ in old_rates]
 
@@ -24,8 +25,14 @@ def play(rng, old_rates, new_rates, limits, critical=False):
             old[i].append(float(rng.random() < old_rates[i]))
             new[i].append(float(rng.random() < new_rates[i]))
         scores = {i: CaseScores(old[i], new[i]) for i in range(len(old))}
-        failures = [{i: runs.count(0) for i, runs in enumerate(side)} for side in (old, new)]
-        return scores, limits, [BrokenRule("never", *failures)] if critical else []
+        everywhere = range(len(old))
+        rules = []
+        for about in {"": [], "one": [everywhere], "each": [[i] for i in everywhere]}[critical]:
+            failures = [{i: side[i].count(0) for i in about} for side in (old, new)]
+            if any(failures[0].values()) or any(failures[1].values()):
+                runs = sum(len(old[i]) for i in about)
+                rules.append(BrokenRule("never", *failures, runs, runs))
+        return scores, limits, rules
 
     decision, rounds = None, 0
     while decision is None or decision.verdict == Verdict.CONTINUE:
@@ -82,12 +89,12 @@ def flips(share):
     return change
 
 
-def outcomes(agent, count, change, trials=600, critical=False, seed=1):
+def outcomes(agent, count, change, trials=600, critical="", seed=1, limits=Limits()):  # noqa: B008
     """How often each verdict comes up, and the average number of runs under "runs"."""
     rng = random.Random(seed)
     tally = {**dict.fromkeys(Verdict, 0), "runs": 0}
     for _ in range(trials):
-        verdict, runs = play(rng, *change(rng, agent(rng, count)), Limits(), critical)
+        verdict, runs = play(rng, *change(rng, agent(rng, count)), limits, critical)
         tally[verdict] += 1
         tally["runs"] += runs
     return {key: total / trials for key, total in tally.items()}

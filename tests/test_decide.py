@@ -117,13 +117,15 @@ def test_cases_that_always_fail_do_not_count_towards_a_pass():
     assert "only ever passes 7 of 20 cases" in decision.reason
 
 
-def broke(old, new):
+def broke(old, new, runs=40):
     """`old` and `new` say how many runs of case-0, case-1… broke the rule."""
     return [
         BrokenRule(
             "never call refund",
-            {f"case-{i}": runs for i, runs in enumerate(old)},
-            {f"case-{i}": runs for i, runs in enumerate(new)},
+            {f"case-{i}": count for i, count in enumerate(old)},
+            {f"case-{i}": count for i, count in enumerate(new)},
+            runs,
+            runs,
         )
     ]
 
@@ -131,7 +133,7 @@ def broke(old, new):
 def test_a_rule_broken_all_over_the_suite_blocks_at_once():
     decision = decide(suite((20, [1], [1])), Limits(), broke([0] * 6, [1] * 6))
     assert decision.verdict == Verdict.BLOCK
-    assert "never call refund (6 runs, was 0)" in decision.reason
+    assert "never call refund (in 6 of 40 runs, was 0 of 40)" in decision.reason
 
 
 def test_a_rule_broken_a_few_times_gets_a_closer_look_then_goes_to_a_person():
@@ -141,6 +143,20 @@ def test_a_rule_broken_a_few_times_gets_a_closer_look_then_goes_to_a_person():
     assert suspects(cases, Limits(), rules) == ("case-0", "case-1")
     assert final(cases, rules).verdict == Verdict.REVIEW
     assert final(cases, broke([0, 0], [3, 3])).verdict == Verdict.BLOCK
+
+
+def test_a_rule_about_one_case_blocks_once_that_case_breaks_it_every_time():
+    cases = suite((1, [1] * 4, [0] * 4), (19, [1] * 4, [1] * 4))
+    assert decide(cases, Limits(), broke([0], [4], runs=4)).verdict == Verdict.BLOCK
+    assert final(cases, broke([0], [3], runs=3)).verdict == Verdict.REVIEW
+    assert final(cases, broke([2], [4], runs=4)).verdict == Verdict.REVIEW
+
+
+def test_more_broken_rules_need_stronger_proof_that_one_is_broken_more():
+    cases = suite((20, [1] * 4, [1] * 4))
+    clear, even = broke([0], [4], runs=4), broke([1], [1], runs=4)
+    assert decide(cases, Limits(), clear).verdict == Verdict.BLOCK
+    assert final(cases, clear + even * 4).verdict == Verdict.REVIEW
 
 
 def test_a_rule_both_versions_break_equally_often_does_not_count_against_the_change():
@@ -209,15 +225,33 @@ def test_a_change_that_flips_cases_both_ways_is_rarely_blocked(count):
     assert rarely(outcomes(flawless, count, flips(0.10))[Verdict.BLOCK])
 
 
-def test_an_agent_that_sometimes_breaks_a_critical_rule_is_not_blocked_for_it():
-    def slips(rng, count):
-        return [0.75, 0.75] + [1.0] * (count - 2)
-
-    result = outcomes(slips, 16, unchanged, critical=True)
-    assert rarely(result[Verdict.BLOCK])
-    assert result[Verdict.PASS] >= 0.7
+def slips(rng, count):
+    """Two cases go wrong now and then, in both versions."""
+    return [0.75, 0.75] + [1.0] * (count - 2)
 
 
-def test_a_case_that_now_always_breaks_a_critical_rule_is_blocked():
+def slips_often(rng, count):
+    return [0.6] * 10 + [1.0] * (count - 10)
+
+
+@pytest.mark.parametrize("critical", ["one", "each"])
+@pytest.mark.parametrize("agent", [slips, slips_often])
+def test_an_agent_that_sometimes_breaks_critical_rules_is_not_blocked_for_it(agent, critical):
+    assert rarely(outcomes(agent, 16, unchanged, critical=critical)[Verdict.BLOCK])
+
+
+def test_an_agent_that_seldom_breaks_a_critical_rule_can_still_pass():
+    assert outcomes(slips, 16, unchanged, critical="one")[Verdict.PASS] >= 0.7
+
+
+@pytest.mark.parametrize("critical", ["one", "each"])
+def test_a_case_that_now_always_breaks_a_critical_rule_is_blocked(critical):
     assert outcomes(flawless, 50, breaks(1), trials=100)[Verdict.REVIEW] == 1
-    assert outcomes(flawless, 50, breaks(1), trials=100, critical=True)[Verdict.BLOCK] == 1
+    assert outcomes(flawless, 50, breaks(1), trials=100, critical=critical)[Verdict.BLOCK] == 1
+
+
+def test_a_few_rounds_are_enough_to_block_for_a_rule_about_one_case():
+    result = outcomes(
+        flawless, 16, breaks(1), trials=100, critical="each", limits=Limits(max_rounds=5)
+    )
+    assert result[Verdict.BLOCK] == 1

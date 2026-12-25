@@ -8,7 +8,7 @@ import signal
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
@@ -426,14 +426,25 @@ def _scores(collected: Collected) -> dict[str, CaseScores]:
 
 def _broken_rules(collected: Collected) -> tuple[BrokenRule, ...]:
     """Every critical rule either version broke, the most clearly worse first."""
-    counts: dict[str, dict[Side, Counter[str]]] = {}
+    checked: Counter[tuple[str, Side]] = Counter()
+    broken: defaultdict[tuple[str, Side], Counter[str]] = defaultdict(Counter)
     for case_id, sides in collected.items():
         for side in SIDES:
             for item in sides[side]:
-                for rule in {c.name for c in item.score.checks if c.critical and not c.passed}:
-                    empty: dict[Side, Counter[str]] = {name: Counter() for name in SIDES}
-                    counts.setdefault(rule, empty)[side][case_id] += 1
-    rules = [BrokenRule(rule, n["baseline"], n["candidate"]) for rule, n in counts.items()]
+                critical = [check for check in item.score.checks if check.critical]
+                checked.update({(check.name, side) for check in critical})
+                for name in {check.name for check in critical if not check.passed}:
+                    broken[name, side][case_id] += 1
+    rules = [
+        BrokenRule(
+            name,
+            broken[name, "baseline"],
+            broken[name, "candidate"],
+            checked[name, "baseline"],
+            checked[name, "candidate"],
+        )
+        for name in {name for name, _ in broken}
+    ]
     return tuple(sorted(rules, key=lambda rule: (rule.old - rule.new, rule.rule)))
 
 

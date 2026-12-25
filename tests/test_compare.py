@@ -287,11 +287,24 @@ def test_breaking_a_critical_rule_once_gets_a_closer_look_then_a_person(project,
     project.behave("new", cases={"case-1": {"actions": ["refund"], "only_round": 2}})
     code, report = project.compare()
     assert (code, report["verdict"], report["rounds"]) == (3, "review", 3)
-    assert "may be luck: never call refund (1 run, was 0)" in report["reason"]
+    assert "may be luck: never call refund (in 1 of 121 runs, was 0 of 121)" in report["reason"]
     assert (report["rechecked"], report["extra_runs"]) == (["case-1"], 2)
     text = capsys.readouterr().out
     assert "| `never call refund` | 0 of 121 runs | 1 of 121 runs | `case-1` |" in text
     assert "40 cases, 3 rounds, 242 runs (2 extra for 1 case)" in text
+
+
+def test_a_critical_rule_about_one_case_blocks_and_counts_only_the_runs_of_that_case(
+    project, capsys
+):
+    project.config["limits"] = {"max_rounds": 5}
+    project.cases[1]["rules"] = [{"never": "refund"}]
+    project.add_cases(28)
+    project.behave("new", cases={"case-1": {"actions": ["refund"]}})
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (1, "block")
+    text = capsys.readouterr().out
+    assert "| `never call refund` | 0 of 4 runs | 4 of 4 runs | `case-1` |" in text
 
 
 def test_a_rule_the_old_version_breaks_too_is_shown_but_does_not_stop_the_change(project, capsys):

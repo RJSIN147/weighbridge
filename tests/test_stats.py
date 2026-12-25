@@ -2,12 +2,12 @@ from itertools import product
 from statistics import NormalDist
 
 import pytest
-from scipy.stats import permutation_test, t
+from scipy.stats import fisher_exact, permutation_test, t
 
 from weighbridge.stats import (
     chance_of_direction,
     chance_of_drop,
-    chance_of_split,
+    chance_of_more,
     t_critical,
     tail_per_look,
 )
@@ -66,9 +66,15 @@ def test_many_changes_use_an_approximation_that_agrees_with_the_exact_sum():
     assert chance_of_direction([*changes, 0.01]) == pytest.approx(exact, abs=0.015)
 
 
-def test_chance_of_split_matches_counting_every_outcome():
-    """Every way 6 mishaps can fall on the old or the new side."""
-    for new in range(7):
-        ways = sum(sum(sides) >= new for sides in product([0, 1], repeat=6))
-        assert chance_of_split(new, 6 - new) == pytest.approx(ways / 2**6)
-    assert chance_of_split(0, 0) == 1
+@pytest.mark.parametrize("runs", [(5, 5), (40, 40), (7, 12)])
+def test_chance_of_more_matches_scipy(runs):
+    new_runs, old_runs = runs
+    for new, old in product(range(6), repeat=2):
+        table = [[new, new_runs - new], [old, old_runs - old]]
+        exact = fisher_exact(table, alternative="greater").pvalue
+        assert chance_of_more(new, new_runs, old, old_runs) == pytest.approx(exact)
+
+
+def test_chance_of_more_in_plain_numbers():
+    assert chance_of_more(4, 4, 0, 4) == 1 / 70
+    assert chance_of_more(0, 4, 0, 4) == chance_of_more(0, 4, 3, 4) == 1

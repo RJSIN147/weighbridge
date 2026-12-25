@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .stats import chance_of_direction, chance_of_drop, chance_of_split, t_critical, tail_per_look
+from .stats import chance_of_direction, chance_of_drop, chance_of_more, t_critical, tail_per_look
 
 # With fewer cases than this, one odd case can swing the result, so the gate
 # may still block but never passes a change by itself.
@@ -69,11 +69,16 @@ class CaseScores:
 
 @dataclass(frozen=True)
 class BrokenRule:
-    """A critical rule, and how many runs of each case broke it."""
+    """A critical rule, and how many runs of each case broke it.
+
+    `old_runs` and `new_runs` count the runs in which it was checked.
+    """
 
     rule: str
     baseline: Mapping[str, int]
     candidate: Mapping[str, int]
+    old_runs: int
+    new_runs: int
 
     @property
     def old(self) -> int:
@@ -88,7 +93,10 @@ class BrokenRule:
         return tuple(c for c, runs in self.candidate.items() if runs > self.baseline.get(c, 0))
 
     def __str__(self) -> str:
-        return f"{self.rule} ({self.new} run{'' if self.new == 1 else 's'}, was {self.old})"
+        return (
+            f"{self.rule} (in {self.new} of {self.new_runs} runs,"
+            f" was {self.old} of {self.old_runs})"
+        )
 
 
 @dataclass(frozen=True)
@@ -217,10 +225,12 @@ def _clearly_more_often(rules: Sequence[BrokenRule], limits: Limits) -> BrokenRu
 
     An agent that sometimes slips will slip in the new version too, so a rule
     that both versions break about equally often says nothing about the change.
-    This is checked after every round, so luck gets half the usual room.
+    This is checked after every round, so luck gets half the usual room. All the
+    rules that were broken share that, because each is another chance for luck.
     """
     for rule in rules:
-        if chance_of_split(rule.new, rule.old) <= (1 - limits.confidence) / 2:
+        luck = chance_of_more(rule.new, rule.new_runs, rule.old, rule.old_runs)
+        if luck <= (1 - limits.confidence) / 2 / len(rules):
             return rule
     return None
 

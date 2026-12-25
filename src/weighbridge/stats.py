@@ -134,11 +134,16 @@ def tail_per_look(alpha: float, first_round: int, last_round: int) -> float:
     return 1 - _NORMAL.cdf(high)
 
 
-def chance_of_split(new: int, old: int) -> float:
-    """How often at least `new` of `new + old` mishaps would land on the new side by luck."""
-    total = new + old
-    ways = sum(math.comb(total, k) for k in range(new, total + 1))
-    return float(ways / 2**total)
+def chance_of_more(new: int, new_runs: int, old: int, old_runs: int) -> float:
+    """How often at least `new` of `new + old` mishaps would land in the new runs by luck.
+
+    This is Fisher's exact test.
+    """
+    mishaps = new + old
+    ways = sum(
+        math.comb(new_runs, k) * math.comb(old_runs, mishaps - k) for k in range(new, mishaps + 1)
+    )
+    return ways / math.comb(new_runs + old_runs, mishaps)
 
 
 def chance_of_direction(changes: Sequence[float]) -> float:
