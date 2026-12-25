@@ -65,7 +65,7 @@ You need macOS or Linux, Python 3.11 or newer, and [uv](https://docs.astral.sh/u
 uv tool install git+https://github.com/RJSIN147/weighbridge
 cd your-agent
 weighbridge init       # writes weighbridge.yaml, cases.yaml and a stand-in agent.py
-weighbridge check      # finds mistakes in them, and says how many runs a comparison can take
+weighbridge check      # finds mistakes in them, and says how many runs to expect
 weighbridge try        # runs your agent once on every case
 weighbridge compare    # compares your working copy with main
 ```
@@ -180,6 +180,8 @@ Good to know:
   workflow instead: GitHub would wait forever for a required check that never runs.
 - Pull requests from forks aren't compared, because GitHub doesn't give them your API key. To compare
   one, read its code first. Then push it to a branch of your own and open a pull request from there.
+- `@main` in both workflows means the latest version. To choose yourself when to update, put the full
+  SHA of a commit there instead.
 - If a comparison pauses, run the job again once the limit allows it. The report says when, and links
   to the page. It carries on where it stopped.
 - With several agents in one repository, give each a job of its own, with its folder as `project`.
