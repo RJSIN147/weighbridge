@@ -101,9 +101,14 @@ because a change that makes the agent crash is a regression.
 
 Not every agent reports such trouble properly. So after three failed runs in a
 row, the gate runs the old version once more on a case it has already handled. If
-that fails too, the change isn't to blame: the failed runs are thrown away and the
-comparison pauses. This came from a real run, where a network change made the
-provider refuse every call, and 64 refusals were scored as wrong answers.
+that fails too, the change isn't to blame, and the comparison pauses. This came from
+a real run, where a network change made the provider refuse every call, and 64
+refusals were scored as wrong answers.
+
+A pause like that throws away the failed runs that ended after the last good run
+started, because those may be about the outage. Everything still worked before that, so
+earlier failures count. Throwing those away too would give an agent that fails now and
+then another chance with every pause.
 
 ## Checking actions
 

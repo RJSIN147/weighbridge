@@ -29,6 +29,10 @@ class Paused(Exception):
         self.resume_at = resume_at
 
 
+class Outage(Paused):
+    """The provider or the network doesn't work, so a run that fails now says nothing."""
+
+
 class TryLater(Exception):
     """A provider, not the agent, was at fault, so the same thing is worth another try."""
 
@@ -146,7 +150,7 @@ class Pacer:
             wait = max(refusal.after or 0, min(MINUTE * 4.0 ** (self._refusals - 5), MINUTE))
             self._held_until = max(self._held_until, now + wait)
             if self._held_until - self._refused_since > self._max_wait:
-                self.stop(Paused(refusal.reason, self._held_until))
+                self.stop(Outage(refusal.reason, self._held_until))
                 raise self._why_stopped
 
     def _save(self, cost: tuple[int, int]) -> None:

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple, TypeVar
 
-from .budget import DAY, Pacer, Paused, TryLater
+from .budget import DAY, Outage, Pacer, Paused, TryLater
 from .checks import read_expected_files, run_checks
 from .config import BudgetConfig, Case, ConfigError, Suite
 from .decide import (
@@ -63,6 +63,15 @@ class RunResult(NamedTuple):
     problem: str
     files: dict[str, str | None]
     seconds: float
+
+
+class Ended(NamedTuple):
+    """When a run that is saved now started and ended."""
+
+    key: RunKey
+    status: RunStatus
+    started: float
+    ended: float
 
 
 @dataclass(frozen=True)
@@ -125,8 +134,10 @@ class Comparison:
         store.forget_runs_before(min(self._not_before, time.time() - 30 * DAY))
         self._fresh = 0
         self._interrupted = False
-        self._failed_in_a_row: list[RunKey] = []
+        self._failed: list[Ended] = []
+        self._failed_in_a_row = 0
         self._check_after = CHECK_AFTER_CRASHES
+        self._worked_at = 0.0
 
     def try_once(self) -> Tried:
         """Run the old version once on every case. A comparison reuses these runs."""
@@ -227,34 +238,35 @@ class Comparison:
         if not jobs:
             return
         pool = ThreadPoolExecutor(self._suite.config.runner.concurrency)
-        problem: BaseException | None = None
-        outside: Paused | None = None
+        problem: Exception | None = None
         try:
             futures = [pool.submit(self._run_until_saved, *job, number) for job in jobs]
             for done, future in enumerate(self._as_done(futures), 1):
                 if future.cancelled():
                     continue
-                error = future.exception()
-                if error is None:
-                    self._fresh += 1
+                try:
+                    self._note(future.result())
                     self._on_progress(f"round {number}: {done} of {len(jobs)} runs")
                     if problem is None:
-                        error = outside = self._outside_problem(*future.result())
-                if error is not None and problem is None:
-                    # Let runs that already started finish and be saved.
-                    problem = error
-                    self._pacer.stop()
-                    for other in futures:
-                        other.cancel()
+                        self._check_for_an_outage()
+                except Exception as error:
+                    if problem is None:
+                        # Let runs that already started finish and be saved.
+                        problem = error
+                        self._pacer.stop()
+                        for other in futures:
+                            other.cancel()
         except KeyboardInterrupt:
             self._pacer.stop()
             self._processes.kill_all()
             raise
         finally:
             pool.shutdown(cancel_futures=True)
-        if outside is not None:
-            keys = [self._key(*job, number) for job in jobs]
-            self._store.forget_failed_runs([*self._failed_in_a_row, *keys])
+        if isinstance(problem, Outage):
+            # Only those that it can explain. Repeating every failed run would give a version
+            # that fails now and then another chance with each pause.
+            late = [run.key for run in self._failed if run.ended > self._worked_at]
+            self._store.forget_failed_runs(late)
         if problem is not None:
             raise problem
 
@@ -266,41 +278,57 @@ class Comparison:
         limit = self._versions[side].agent.timeout_seconds
         return (run.status == "timeout") == (run.seconds >= limit)
 
-    def _outside_problem(self, key: RunKey, status: RunStatus) -> Paused | None:
+    def _note(self, run: Ended) -> None:
+        self._fresh += 1
+        if run.status == "ok":
+            self._worked(run.started)
+            self._check_after = CHECK_AFTER_CRASHES
+        else:
+            self._failed.append(run)
+            self._failed_in_a_row += 1
+
+    def _worked(self, started: float) -> None:
+        """A run that went well shows that no outage had begun when it started."""
+        self._worked_at = max(self._worked_at, started)
+        self._failed_in_a_row = 0
+
+    def _check_for_an_outage(self) -> None:
         """Several failed runs in a row can mean a dead network or key instead of a bad change.
 
         The old version tells them apart. If it now fails on a case it has already
         handled, the change isn't to blame.
         """
-        if status == "ok":
-            self._failed_in_a_row, self._check_after = [], CHECK_AFTER_CRASHES
-            return None
-        self._failed_in_a_row.append(key)
-        if len(self._failed_in_a_row) < self._check_after:
-            return None
+        if self._failed_in_a_row < self._check_after:
+            return
         self._check_after *= 2
         for case in self._suite.cases:
             for number in range(1, self._limits.max_rounds + 1):
                 run = self._store.find_run(self._key("baseline", case, number), self._not_before)
-                if run is not None and run.status == "ok":
-                    status, _, problem, _, _ = self._run_with_patience("baseline", case, number)
-                    if status == "ok":
-                        self._failed_in_a_row = []
-                        return None
-                    return Paused(
+                if run is None or run.status != "ok":
+                    continue
+                try:
+                    again = self._run_with_patience("baseline", case, number)
+                except Paused as error:
+                    # Nobody can tell now what the failed runs were about.
+                    raise Outage(error.reason, error.resume_at) from error
+                if again.status != "ok":
+                    raise Outage(
                         "the old version has stopped working too, so this isn't about the change."
-                        f" Its problem was: {problem}"
+                        f" Its problem was: {again.problem}"
                     )
-        return None  # It has never worked, which `_check_baseline_works` reports.
+                self._worked(time.monotonic() - again.seconds)
+                return
+        # It has never worked, which `_check_baseline_works` reports.
 
-    def _run_until_saved(self, side: Side, case: Case, number: int) -> tuple[RunKey, RunStatus]:
+    def _run_until_saved(self, side: Side, case: Case, number: int) -> Ended:
         key = self._key(side, case, number)
         status, result, problem, files, seconds = self._run_with_patience(side, case, number)
+        ended = time.monotonic()
         check_unedited(self._versions[side])
         if self._key(side, case, number) != key:
             raise _fixture_changed(case)
         self._store.save_run(key, status, result, files=files, problem=problem, seconds=seconds)
-        return key, status
+        return Ended(key, status, ended - seconds, ended)
 
     def _run_with_patience(self, side: Side, case: Case, number: int) -> RunResult:
         """Run once, retrying only when the provider was at fault."""
@@ -353,7 +381,7 @@ class Comparison:
         runs = [self._store.find_run(key) for key in keys]
         if all(run is not None and run.status != "ok" for run in runs):
             other = [self._key("candidate", case, 1) for case in self._suite.cases]
-            self._store.forget_runs([*keys, *other])
+            self._store.forget_failed_runs([*keys, *other])
             raise NothingWorks(runs[0].problem if runs[0] else "")
 
     # Scoring

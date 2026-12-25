@@ -184,13 +184,6 @@ class Store:
                 ),
             )
 
-    def forget_runs(self, keys: Iterable[RunKey]) -> None:
-        with self._write() as db:
-            db.executemany(
-                "DELETE FROM runs WHERE version = ? AND case_hash = ? AND slot = ?",
-                [(key.version, key.case_hash, key.slot) for key in keys],
-            )
-
     def forget_runs_before(self, at: float) -> None:
         with self._write() as db:
             db.execute("DELETE FROM runs WHERE created < ?", (at,))

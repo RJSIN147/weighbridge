@@ -74,6 +74,7 @@ def test_an_old_agent_the_gate_could_never_run_counts_as_no_old_version(project)
     project.behave("new", note="now reads JSON")
     code, report = project.compare()
     assert (code, report["verdict"], report["failing"]) == (0, "first", [])
+    assert len(project.calls("new")) == 12
 
 
 def test_try_runs_every_case_once_and_a_comparison_reuses_it(project, capsys):
@@ -378,6 +379,50 @@ def test_a_dead_network_pauses_instead_of_failing_both_versions(project, monkeyp
     assert len(project.calls("old")) + len(project.calls("new")) == 72 + wasted
 
 
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("reporting", ["old", "new"])
+@pytest.mark.parametrize("runs_before", [1, 5, 14])
+def test_an_outage_that_only_one_version_reports_leaves_no_failed_runs(
+    project, monkeypatch, reporting, runs_before, saved
+):
+    """The other one just crashes, and that used to count against it later."""
+    project.config["runner"] = {"concurrency": 4, "max_wait_seconds": 1}
+    project.save()
+    project.behave(reporting, reports_outages=True, note="x")
+    if saved:
+        project.compare()
+        (project.root / "new" / "calls.log").unlink()
+        project.behave("new", reports_outages=reporting == "new", note="another edit")
+    monkeypatch.setenv("NETWORK_DIES_AFTER", str(runs_before))
+    assert project.compare()[0] == 75
+    monkeypatch.delenv("NETWORK_DIES_AFTER")
+    code, report = project.compare()
+    assert (code, report["baseline"]["crashes"], report["candidate"]["crashes"]) == (0, 0, 0)
+
+
+def test_an_outage_does_not_give_earlier_failures_another_chance(project, monkeypatch):
+    """Otherwise, a version that fails now and then would look better after every pause."""
+    project.config["runner"] = {"concurrency": 1, "max_wait_seconds": 1}
+    project.save()
+    project.behave("old", reports_outages=True)
+    crashes = {f"case-{number}": {"crash": True} for number in (1, 7)}
+    project.behave("new", reports_outages=True, cases=crashes)
+    monkeypatch.setenv("NETWORK_DIES_AFTER", "8")  # just after case-7
+    assert project.compare()[0] == 75
+    monkeypatch.delenv("NETWORK_DIES_AFTER")
+    project.compare()
+    runs = [project.calls("new").count(f"case-{number} 1") for number in (0, 1, 7)]
+    assert runs == [1, 1, 2]
+
+
+def test_crashes_here_and_there_do_not_look_like_an_outage(project):
+    project.config["runner"]["concurrency"] = 1
+    project.save()
+    project.behave("new", cases={f"case-{i}": {"crash": True} for i in (1, 4, 7, 10)})
+    assert project.compare()[1]["candidate"]["crashes"] >= 8
+    assert len(project.calls("old")) <= 36
+
+
 def test_an_outage_that_starts_as_a_round_ends_leaves_no_failed_runs(project, monkeypatch):
     project.config["runner"]["concurrency"] = 1
     project.save()
@@ -671,6 +716,9 @@ def test_interrupting_saves_and_exits_cleanly(project):
     stdout, _ = process.communicate(timeout=15)
     assert process.returncode == 75
     assert "Paused" in stdout
+    project.compare()
+    code, report = project.compare()
+    assert (code, report["baseline"]["crashes"], report["candidate"]["crashes"]) == (0, 0, 0)
 
 
 def test_runs_of_files_that_were_edited_meanwhile_are_thrown_away(project):
