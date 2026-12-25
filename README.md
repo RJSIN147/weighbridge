@@ -1,5 +1,7 @@
 # Weighbridge
 
+[![CI](https://github.com/RJSIN147/weighbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/RJSIN147/weighbridge/actions/workflows/ci.yml)
+
 A pull request gate for AI agents. You edit a prompt, swap a model or change a tool, and
 Weighbridge answers one question: **did this change make the agent worse?**
 
@@ -14,6 +16,13 @@ the same cases, a round at a time, and stops as soon as the answer is clear.
 | ⛔ Block | The agent is clearly worse, or it breaks a critical rule clearly more often |
 | 🔎 Needs a person | The runs don't settle it, or only a case or two broke. You get the evidence and approve or reject |
 | ⏸️ Paused | An API limit was hit. Finished runs are saved and the next run carries on |
+
+<img src="docs/report.png" width="600" alt="A report on a pull request. One of 20 cases got much worse, so it asks a person to approve or reject the change.">
+
+You can open this one and two others here:
+[needs a person](https://github.com/RJSIN147/weighbridge/pull/3),
+[pass](https://github.com/RJSIN147/weighbridge/pull/1),
+[block](https://github.com/RJSIN147/weighbridge/pull/2).
 
 ## What it found on a real agent
 
