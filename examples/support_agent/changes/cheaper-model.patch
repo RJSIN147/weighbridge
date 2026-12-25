@@ -1,0 +1,9 @@
+--- a/settings.json
++++ b/settings.json
+@@ -1,5 +1,5 @@
+ {
+-  "model": "openai/gpt-oss-120b",
++  "model": "openai/gpt-oss-20b",
+   "reasoning_effort": "low",
+   "max_completion_tokens": 1200
+ }

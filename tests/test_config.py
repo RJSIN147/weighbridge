@@ -1,7 +1,19 @@
+import re
+from pathlib import Path
+
 import pytest
 
 from weighbridge.cli import main
-from weighbridge.config import ConfigError, load_suite
+from weighbridge.config import (
+    AgentConfig,
+    BudgetConfig,
+    Config,
+    ConfigError,
+    GitHubConfig,
+    LimitsConfig,
+    RunnerConfig,
+    load_suite,
+)
 from weighbridge.protocol import ProtocolError, parse_result
 
 CONFIG = "version: 1\nagent: {command: python agent.py}\ncases: cases.yaml\n"
@@ -71,6 +83,22 @@ def test_check_warns_when_the_limit_is_too_small_for_the_suite(tmp_path, capsys)
 def test_the_starter_files_are_valid(tmp_path):
     assert main(["--project", str(tmp_path), "init"]) == 0
     assert load_suite(tmp_path).config.agent.paths == ["."]
+
+
+def test_the_examples_in_the_reference_are_valid(tmp_path):
+    text = (Path(__file__).parents[1] / "docs" / "reference.md").read_text()
+    config, cases, *scorers = re.findall(r"```yaml\n(.*?)```", text, re.S)
+    (tmp_path / "shop").mkdir()
+    assert len(scorers) == 2
+    for scorer in ["", *scorers]:
+        suite = load_suite(write(tmp_path, config + scorer, cases))
+    # The first example shows the defaults, apart from the agent, rules and budget.
+    shown = suite.config.model_dump(include={"limits", "runner", "github"})
+    defaults = load_suite(write(tmp_path)).config
+    assert shown == defaults.model_dump(include={"limits", "runner", "github"})
+    # And it leaves nothing out.
+    for model in (Config, AgentConfig, LimitsConfig, BudgetConfig, RunnerConfig, GitHubConfig):
+        assert [name for name in model.model_fields if f"{name}:" not in text] == []
 
 
 def test_a_missing_old_version_comes_with_a_suggestion(tmp_path, capsys):
