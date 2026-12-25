@@ -1,6 +1,6 @@
 """Score with DeepEval's GEval metric, using any OpenAI-compatible judge.
 
-Install with `pip install 'weighbridge[deepeval]'`.
+It needs the `deepeval` extra.
 """
 
 from __future__ import annotations
@@ -28,7 +28,8 @@ def deepeval_scorer(settings: DeepEvalScorer) -> ScoreFunction:
         from deepeval.test_case import LLMTestCase, SingleTurnParams
     except ImportError as error:
         raise ConfigError(
-            "this project scores with DeepEval; install it with pip install 'weighbridge[deepeval]'"
+            "this project scores with DeepEval, which needs an extra. Install it with:\n"
+            'uv tool install "weighbridge[deepeval] @ git+https://github.com/RJSIN147/weighbridge"'
         ) from error
     key = os.environ.get(settings.api_key_env, "")
     if not key:
