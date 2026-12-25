@@ -360,10 +360,11 @@ def test_the_budget_is_about_now_and_so_comes_from_the_new_version(project):
 
 
 def test_a_short_outage_is_retried_and_not_counted(project):
-    project.behave("new", outages=2, retry_after=0.01)
+    refused_twice = {"outages": 2, "retry_after": 0.01}
+    project.behave("new", cases={f"case-{i}": refused_twice for i in (0, 5, 6)})
     code, report = project.compare()
     assert (code, report["candidate"]["crashes"]) == (0, 0)
-    assert len(project.calls("new")) == 3 * 36
+    assert len(project.calls("new")) == 36 + 2 * 9
 
 
 def test_provider_errors_do_not_reveal_the_account(project, capsys):
@@ -596,7 +597,7 @@ def test_saved_runs_expire_and_are_deleted_in_the_end(project):
 def test_another_time_limit_repeats_only_the_runs_it_would_change(project):
     project.config["agent"]["timeout_seconds"] = 1
     project.save()
-    project.behave("new", cases={"case-1": {"sleep": 2}})
+    project.behave("new", cases={"case-1": {"sleep": 1.3}})
     _, report = project.compare()
     assert report["candidate"]["crashes"] > 0
     calls = len(project.calls("new"))
@@ -807,16 +808,22 @@ def test_the_agent_never_gets_the_token_that_could_approve_it(project, monkeypat
 def test_being_killed_loses_only_runs_in_progress(project):
     project.config["runner"]["concurrency"] = 2
     project.save()
-    project.behave("old", sleep=0.2)
-    project.behave("new", sleep=0.2, note="x")
+    for version in project.versions:
+        project.behave(version, cases={"case-7": {"wait_for": "killed"}}, note=version)
     process = project.start("compare", "--baseline=old", "--candidate=new")
-    while len(project.calls("old")) + len(project.calls("new")) < 8:
+    while not all("case-7 1" in project.calls(version) for version in project.versions):
         time.sleep(0.02)
     process.kill()
     process.communicate()
-    code, _ = project.compare()
-    assert code == 0
-    assert len(project.calls("old")) + len(project.calls("new")) <= 72 + 2
+    finished = len(project.calls("old")) + len(project.calls("new")) - 2
+    assert finished > 0
+    for version in project.versions:
+        (project.root / version / "killed").touch()
+    project.config["runner"]["concurrency"] = 8
+    project.save()
+    code, report = project.compare()
+    assert (code, report["fresh_runs"]) == (0, 72 - finished)
+    assert len(project.calls("old")) + len(project.calls("new")) == 72 + 2
 
 
 def test_interrupting_saves_and_exits_cleanly(project):
