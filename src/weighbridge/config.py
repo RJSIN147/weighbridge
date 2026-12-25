@@ -206,6 +206,8 @@ class LimitsConfig(Strict):
     # With a single run per case, nothing separates a change from bad luck.
     min_rounds: int = Field(default=2, ge=2)
     max_rounds: int = Field(default=8, ge=2, le=50)
+    # Hosted models change, so what a run showed last month may not be true any more.
+    reuse_days: float = Field(default=7, ge=0)
 
     @model_validator(mode="after")
     def _ordered(self) -> LimitsConfig:
@@ -214,7 +216,7 @@ class LimitsConfig(Strict):
         return self
 
     def to_limits(self) -> Limits:
-        return Limits(**self.model_dump())
+        return Limits(**self.model_dump(exclude={"reuse_days"}))
 
 
 class BudgetConfig(Strict):
@@ -231,7 +233,6 @@ class BudgetConfig(Strict):
 class RunnerConfig(Strict):
     concurrency: int = Field(default=4, ge=1, le=64)
     max_wait_seconds: float = Field(default=120, ge=0)
-    reuse_days: float = Field(default=7, ge=0)
 
 
 class GitHubConfig(Strict):

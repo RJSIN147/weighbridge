@@ -31,6 +31,7 @@ limits:
   confidence: 0.95             # how sure to be before passing or blocking
   min_rounds: 2
   max_rounds: 8                # after this many, a person decides
+  reuse_days: 7                # how long saved runs stay good
 
 budget:                        # your provider's limits; leave out what it doesn't limit
   requests_per_minute: 10
@@ -41,11 +42,14 @@ budget:                        # your provider's limits; leave out what it doesn
 runner:
   concurrency: 4               # how many runs at the same time
   max_wait_seconds: 120        # pause rather than wait longer than this
-  reuse_days: 7                # how long saved runs stay good
 
 github:
   allow_author_decision: false # true if you work alone, so you can decide on your own changes
 ```
+
+Each version is started the way its own `agent` section says. `budget` and `runner` are read from the
+new version. Everything else comes from the old one, so that a change can't loosen its own grading. To
+use the new version's cases and limits anyway, add `--grade-with candidate`.
 
 The gate learns what a run costs from the `usage` in your agent's answers. Without that, each run
 counts as one request. Without a `budget`, runs only slow down after the provider has refused some,

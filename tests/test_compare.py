@@ -6,6 +6,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 
 def test_the_same_quality_passes(project):
     project.behave("new", note="reworded")
@@ -231,6 +233,37 @@ def test_a_change_cannot_rewrite_its_own_exam(project):
     code, report = project.compare()
     assert (code, report["grading_edited"]) == (1, True)
     assert project.compare("--grade-with=candidate")[0] == 0
+
+
+def test_a_mistake_in_the_new_files_stops_the_change_even_if_the_agent_is_the_same(project):
+    """Once merged, it would be in the way of every later comparison."""
+    project.cases[0]["expcet"] = {}
+    project.save("new")
+    code, report = project.compare()
+    assert code == 2 and "case-0: expcet" in report["problem"]
+
+
+@pytest.mark.parametrize("name", ["cases.yaml", "weighbridge.yaml"])
+def test_a_mistake_in_the_old_files_can_be_repaired(project, capsys, name):
+    (project.root / "old" / name).write_text("oops: 1\n")
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (0, "unchanged")
+    assert "The old version's own files have a mistake" in capsys.readouterr().out
+    project.behave("new", rate=0)
+    code, report = project.compare()
+    assert (code, report["verdict"]) == (1, "block")
+    assert name in report["old_files_problem"]
+
+
+def test_the_budget_is_about_now_and_so_comes_from_the_new_version(project):
+    project.config["budget"] = {"requests_per_day": 25}
+    project.config["runner"] = {"concurrency": 1}
+    project.config["limits"]["reuse_days"] = 30
+    project.save("new")
+    project.behave("new", note="x")
+    code, report = project.compare()
+    assert (code, report["grading_edited"]) == (75, True)
+    assert len(project.calls("old")) + len(project.calls("new")) == 25
 
 
 def test_a_short_outage_is_retried_and_not_counted(project):

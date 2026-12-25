@@ -122,6 +122,11 @@ def _notes(report: Report) -> list[str]:
             "This change also edits the cases, rules, scorer or limits."
             " The old version's copy was used to judge it."
         )
+    if report.old_files_problem:
+        notes.append(
+            "The old version's own files have a mistake, so the new version's cases, rules,"
+            f" scorer and limits were used to judge it: {_plain(report.old_files_problem)}"
+        )
     if report.unwatched:
         notes.append(
             f"This change edits {_names(report.unwatched)}, which `agent.paths` doesn't cover."

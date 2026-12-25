@@ -109,6 +109,8 @@ class Report(BaseModel):
     tools: list[ToolChange] = []
     broken_rules: list[RuleChange] = []
     grading_edited: bool = False
+    # Why the old version's cases and limits couldn't be used, so that the new ones were.
+    old_files_problem: str = ""
     # Files that changed although the agent, going by `agent.paths`, did not.
     unwatched: list[str] = []
     unchecked_tools: list[str] = []
@@ -119,14 +121,7 @@ class Report(BaseModel):
     resume_at: float | None = None
 
 
-def build_report(
-    suite: Suite,
-    baseline: Version,
-    candidate: Version,
-    outcome: Outcome,
-    *,
-    grading_edited: bool = False,
-) -> Report:
+def build_report(suite: Suite, baseline: Version, candidate: Version, outcome: Outcome) -> Report:
     decision = outcome.decision
     rounds = outcome.rounds
     verdict: ReportVerdict
@@ -178,7 +173,6 @@ def build_report(
             )
             for item in outcome.broken_rules
         ],
-        grading_edited=grading_edited,
         unchecked_tools=_unchecked_tools(suite, whole),
         extra_runs=sum(extra.values()),
         rechecked=[case_id for case_id, count in extra.items() if count],
@@ -196,7 +190,6 @@ def skipped_report(
     *,
     tried: Tried | None = None,
     paused: Paused | None = None,
-    grading_edited: bool = False,
     unwatched: Sequence[str] = (),
 ) -> Report:
     """A report for when there is nothing to compare.
@@ -229,7 +222,6 @@ def skipped_report(
         max_drop=suite.config.limits.max_drop,
         resume_at=paused.resume_at if paused else None,
         failing=failing,
-        grading_edited=grading_edited,
         unwatched=list(unwatched),
         fresh_runs=tried.fresh_runs,
     )

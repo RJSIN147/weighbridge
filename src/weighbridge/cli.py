@@ -241,19 +241,12 @@ def _compare(args: argparse.Namespace) -> int:
 
 def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> int:
     baseline, candidate = _resolve_both(args.baseline, args.candidate, project)
-    suite, grading_edited = _choose_suite(baseline, candidate, args.grade_with)
+    suite, grading_edited, old_files_problem = _choose_suite(baseline, candidate, args.grade_with)
     if not baseline.has_agent:
         report = _first_report(suite, baseline, candidate, store)
     elif baseline.fingerprint == candidate.fingerprint and not args.force:
         unwatched = unwatched_changes(baseline, candidate)
-        report = skipped_report(
-            "unchanged",
-            suite,
-            baseline,
-            candidate,
-            grading_edited=grading_edited,
-            unwatched=unwatched,
-        )
+        report = skipped_report("unchanged", suite, baseline, candidate, unwatched=unwatched)
         if not unwatched:
             hint = "If you already committed the edit, add: --baseline HEAD~1"
             print(hint, file=sys.stderr)
@@ -264,14 +257,14 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
         )
         try:
             outcome = comparison.run()
-            report = build_report(
-                suite, baseline, candidate, outcome, grading_edited=grading_edited
-            )
+            report = build_report(suite, baseline, candidate, outcome)
         except NothingWorks:
             if baseline.has_config:
                 raise
             # The agent was there, but not yet in a form the gate can run.
             report = _first_report(suite, baseline, candidate, store)
+    report.grading_edited = grading_edited
+    report.old_files_problem = redact(old_files_problem, os.environ)
     store.save_comparison(report.id, report.verdict, report.model_dump_json())
     decision = store.last_decision(report.id)
     text = render(report, decision=decision, how_to_decide=_how_to_decide(report))
@@ -304,19 +297,30 @@ def _resolve_both(old: str, new: str, project: Path) -> tuple[Version, Version]:
     return baseline, candidate
 
 
-def _choose_suite(baseline: Version, candidate: Version, grade_with: str) -> tuple[Suite, bool]:
-    """Judge with the old version's cases, so a change can't rewrite its own exam."""
-    old = load_suite(baseline.root) if (baseline.root / CONFIG_NAME).exists() else None
-    if old is None or grade_with == "candidate":
-        return load_suite(candidate.root), False
-    if not (candidate.root / CONFIG_NAME).exists():
-        return old, True
+def _choose_suite(
+    baseline: Version, candidate: Version, grade_with: str
+) -> tuple[Suite, bool, str]:
+    """Judge with the old version's cases, so a change can't rewrite its own exam.
+
+    Also returns whether the change edits those, and what is wrong with them if they can't be
+    read. Then the new ones are used, or the change that repairs them could never be merged.
+    """
+    new = load_suite(candidate.root) if (candidate.root / CONFIG_NAME).exists() else None
+    if new and (grade_with == "candidate" or not (baseline.root / CONFIG_NAME).exists()):
+        return new, False, ""
     try:
-        edited = load_suite(candidate.root).grading_hash() != old.grading_hash()
+        old = load_suite(baseline.root)
+        old_hash = old.grading_hash()
     except ConfigError as error:
-        print(f"weighbridge: the new version's own files have a problem: {error}", file=sys.stderr)
-        edited = True
-    return old, edited
+        if new is None:
+            raise
+        return new, False, str(error)
+    if new is None:
+        return old, True, ""
+    # The provider's limits are what they are now, whichever version is running.
+    now = {"budget": new.config.budget, "runner": new.config.runner}
+    suite = old.model_copy(update={"config": old.config.model_copy(update=now)})
+    return suite, new.grading_hash() != old_hash, ""
 
 
 def _exit_code(report: Report, decision: PersonDecision | None) -> int:

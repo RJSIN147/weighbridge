@@ -278,9 +278,14 @@ On GitHub the `weighbridge` status stays pending until someone comments:
 
 A pull request must not be able to change its own grading. Cases, rules, scorer
 and limits come from the old version. The report says so if the pull request
-edits them. Only the `agent` section, which says how to start the agent, comes
-from the new version. To change the cases, merge that first, or compare locally
-with `--grade-with candidate`.
+edits them. Only the `agent` section, which says how to start the agent, and the
+provider's limits come from the new version. To change the cases, merge that
+first, or compare locally with `--grade-with candidate`.
+
+There is one exception. If the old version's files have a mistake, the new ones are
+used and the report says why. Otherwise the pull request that repairs them could never
+be merged. A mistake in the new version's files always stops the comparison, so it
+can't get onto `main` that way.
 
 Every agent in a repository has its own status and its own comment. They used to
 share one, so an agent that passed could hide another that was blocked.

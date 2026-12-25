@@ -62,9 +62,9 @@ def data_folder(project: Path) -> Path:
 def resolve(spec: str, project: Path, other: Version | None = None) -> Version:
     """Find the version called `spec`: a git ref, or else a folder. `./main` is always a folder.
 
-    Without a config of its own, it borrows the one of the `other` version. That is
-    normal for a pull request that is only now adding Weighbridge. If the agent's
-    files aren't there either, the version has no agent to run.
+    Without a config that can be read, it borrows the one of the `other` version. That is
+    normal for a pull request that is only now adding Weighbridge, or that repairs a mistake
+    in the config. If the agent's files aren't there either, there is no agent to run.
     """
     if not spec.strip():
         raise ConfigError("the name of a version is empty. Does it come from a variable?")
@@ -76,8 +76,12 @@ def resolve(spec: str, project: Path, other: Version | None = None) -> Version:
             f" Say what to compare with, for example: --baseline HEAD~1\n{problem}".strip()
         )
     if (folder / CONFIG_NAME).exists():
-        config = load_config(folder)
-        return Version(spec, folder, config, _fingerprint(folder, config, commit), commit)
+        try:
+            config = load_config(folder)
+            return Version(spec, folder, config, _fingerprint(folder, config, commit), commit)
+        except ConfigError:
+            if other is None:
+                raise
     if other is None:
         raise NoConfig(f"{spec} has no {CONFIG_NAME}")
     needed = [*other.agent.paths, *files_named_in(other.agent.command, other.root)]
