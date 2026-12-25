@@ -206,6 +206,7 @@ A judge that is often wrong hides part of a drop, so check with code what code c
 | `compare --candidate my-branch` | Compares another version than your working copy |
 | `compare --grade-with candidate` | Uses the new version's cases, rules, scorer and limits |
 | `compare --force` | Runs even if the agent didn't change, to see how much it varies |
+| `compare --fresh`, `try --fresh` | Runs everything again instead of using saved runs. If it pauses, go on without `--fresh` |
 | `compare --json .weighbridge/report.json` | Also writes the report as JSON |
 | `history` | Lists the last 20 comparisons |
 | `show`, `show 5927` | Shows the last comparison, or the one whose id starts like this, with every case |

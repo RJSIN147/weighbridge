@@ -90,6 +90,22 @@ def test_try_runs_every_case_once_and_a_comparison_reuses_it(project, capsys):
     assert len([call for call in project.calls("old") if call.endswith(" 1")]) == 12
 
 
+def test_fresh_runs_everything_again(project, capsys):
+    """For when something changed that the gate can't see, such as the model behind a name."""
+    project.run("try", "old")
+    assert "from before" not in capsys.readouterr().out
+    project.run("try", "old")
+    text = "12 of 12 runs are from before. To run every case again, add --fresh."
+    assert text in capsys.readouterr().out
+    assert len(project.calls("old")) == 12
+    project.run("try", "old", "--fresh")
+    assert len(project.calls("old")) == 24
+    project.behave("new", note="x")
+    project.compare()
+    _, report = project.compare("--fresh")
+    assert report["fresh_runs"] == 72
+
+
 def test_try_says_when_a_change_could_not_pass_by_itself(project, capsys):
     for failing, warns in ((4, False), (5, True)):
         project.behave("old", cases={f"case-{i}": {"rate": 0} for i in range(failing)})

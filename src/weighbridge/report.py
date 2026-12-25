@@ -98,6 +98,9 @@ def render(
 def render_try(report: Report, never_called: list[str], *, usage_missing: bool = False) -> str:
     """What one run per case showed."""
     lines = _tried(report, None)
+    if saved := report.cases - report.fresh_runs:
+        runs = f"{saved} of {count(report.cases, 'run')} {'is' if saved == 1 else 'are'}"
+        lines += [f"{runs} from before. To run every case again, add --fresh.", ""]
     if report.cases < MIN_CASES_TO_PASS:
         few = f"With fewer than {MIN_CASES_TO_PASS} cases, no change can pass without a person."
         lines += [few, ""]

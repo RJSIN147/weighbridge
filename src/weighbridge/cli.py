@@ -130,6 +130,7 @@ def _parser() -> argparse.ArgumentParser:
 
     attempt = commands.add_parser("try", help="run the agent once on every case")
     attempt.add_argument("version", nargs="?", default=".", help="git ref or folder")
+    attempt.add_argument("--fresh", action="store_true", help="don't use saved runs")
     attempt.set_defaults(run=_try)
 
     compare = commands.add_parser("compare", help="compare two versions of the agent")
@@ -144,6 +145,7 @@ def _parser() -> argparse.ArgumentParser:
         help="whose cases, rules, scorer and limits to use (default: baseline)",
     )
     compare.add_argument("--force", action="store_true", help="run even if the agent is unchanged")
+    compare.add_argument("--fresh", action="store_true", help="don't use saved runs")
     compare.add_argument("--json", type=Path, help="also write the report as JSON to this file")
     compare.set_defaults(run=_compare)
 
@@ -242,7 +244,7 @@ def _try(args: argparse.Namespace) -> int:
         with _take_turns(project) as store:
             version = _set_up(resolve(args.version, project))
             suite = load_suite(version.root)
-            tried = _run_once(suite, version, store)
+            tried = _run_once(suite, version, store, fresh=args.fresh)
     except Paused as paused:
         print(f"Paused: {paused.reason}. Finished runs are saved, so run this again later.")
         return EXIT_CODES["paused"]
@@ -261,8 +263,8 @@ def _set_up(version: Version) -> Version:
     return run_setup(version)
 
 
-def _run_once(suite: Suite, version: Version, store: Store) -> Tried:
-    comparison = Comparison(suite, version, version, store, on_progress=Progress())
+def _run_once(suite: Suite, version: Version, store: Store, *, fresh: bool) -> Tried:
+    comparison = Comparison(suite, version, version, store, fresh=fresh, on_progress=Progress())
     try:
         return comparison.try_once()
     except NothingWorks as error:
@@ -293,7 +295,7 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
     baseline, candidate = _resolve_both(old, args.candidate, project)
     suite, grading_edited, old_files_problem = _choose_suite(baseline, candidate, args.grade_with)
     if not baseline.has_agent:
-        report = _first_report(suite, baseline, candidate, store)
+        report = _first_report(suite, baseline, candidate, store, fresh=args.fresh)
     elif baseline.fingerprint == candidate.fingerprint and not args.force:
         unwatched = unwatched_changes(baseline, candidate)
         report = skipped_report("unchanged", suite, baseline, candidate, unwatched=unwatched)
@@ -310,7 +312,13 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
                 file=sys.stderr,
             )
         comparison = Comparison(
-            suite, baseline, candidate, store, on_round=_print_round, on_progress=Progress()
+            suite,
+            baseline,
+            candidate,
+            store,
+            fresh=args.fresh,
+            on_round=_print_round,
+            on_progress=Progress(),
         )
         try:
             outcome = comparison.run()
@@ -319,7 +327,7 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
             if baseline.has_config:
                 raise
             # The agent was there, but not yet in a form the gate can run.
-            report = _first_report(suite, baseline, candidate, store)
+            report = _first_report(suite, baseline, candidate, store, fresh=False)
     report.grading_edited = grading_edited
     report.old_files_problem = redact(old_files_problem, os.environ)
     store.save_comparison(report.id, report.verdict, report.model_dump_json())
@@ -330,12 +338,14 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
     return _exit_code(report, decision)
 
 
-def _first_report(suite: Suite, baseline: Version, candidate: Version, store: Store) -> Report:
+def _first_report(
+    suite: Suite, baseline: Version, candidate: Version, store: Store, *, fresh: bool
+) -> Report:
     """There is nothing to compare with yet, but a broken agent or case still shows."""
     print(f"No old version to compare with. Running {candidate.label} once", file=sys.stderr)
     candidate = _set_up(candidate)
     try:
-        tried = _run_once(suite, candidate, store)
+        tried = _run_once(suite, candidate, store, fresh=fresh)
     except Paused as paused:
         return skipped_report("paused", suite, baseline, candidate, paused=paused)
     return skipped_report("first", suite, baseline, candidate, tried=tried)
