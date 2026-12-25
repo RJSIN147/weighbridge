@@ -3,6 +3,7 @@
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -42,6 +43,18 @@ rng = random.Random(f"{plan.get('seed', 0)}:{case}:{number}")
 good = rng.random() < plan.get("rate", 1.0)
 workdir = Path(request["workdir"])
 (workdir / "answer.txt").write_text("right" if good else "wrong")
+if plan.get("leaves_helper"):
+    # Like a browser that goes on writing its profile into the working folder.
+    script = """if True:
+        import os, sys, time
+        end = time.time() + 2
+        while time.time() < end:
+            os.makedirs(sys.argv[1], exist_ok=True)
+            open(f"{sys.argv[1]}/{time.time()}", "w").close()
+    """
+    helper = [sys.executable, "-c", script, str(workdir / "profile")]
+    subprocess.Popen(helper, start_new_session=True, stderr=subprocess.DEVNULL)
+    time.sleep(0.2)
 actions = plan.get("actions", ["lookup"])
 if plan.get("only_round", number) != number:
     actions = ["lookup"]

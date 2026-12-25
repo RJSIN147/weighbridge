@@ -344,7 +344,10 @@ class Comparison:
 
     def _run_agent(self, side: Side, case: Case, number: int) -> RunResult:
         version = self._versions[side]
-        with tempfile.TemporaryDirectory(prefix="weighbridge-") as folder:
+        # Something that the agent left running may still write into this folder.
+        with tempfile.TemporaryDirectory(
+            prefix="weighbridge-", ignore_cleanup_errors=True
+        ) as folder:
             workdir = Path(folder)
             if case.fixture:
                 fixture = self._suite.root / case.fixture

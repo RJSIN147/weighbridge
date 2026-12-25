@@ -555,6 +555,15 @@ def test_a_fixture_edited_during_a_run_stops_it(project):
     assert len(project.calls("old")) == 2
 
 
+def test_a_run_counts_even_if_its_working_folder_cannot_be_deleted(project):
+    project.cases = project.cases[:2]
+    project.save()
+    project.behave("old", leaves_helper=True)
+    assert project.run("try", "old") == 0
+    assert project.run("try", "old") == 0
+    assert len(project.calls("old")) == 2
+
+
 def test_checking_another_file_needs_new_runs(project):
     project.behave("new", note="x")
     assert project.compare()[0] == 0
