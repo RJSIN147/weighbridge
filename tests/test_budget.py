@@ -112,6 +112,24 @@ def test_it_pauses_when_nothing_gets_through_for_too_long(make):
         pacer.start()
 
 
+def test_what_a_refused_run_used_counts_too(make):
+    pacer, clock = make(requests_per_minute=10)
+    pacer.refused(pacer.start(), TryLater("over limit", 1, Usage(requests=10)))
+    pacer.start()
+    assert 60 <= clock.now - 1_000_000 < 61
+
+
+def test_it_can_wait_for_most_of_a_day(make):
+    pacer, clock = make(max_wait=80_000)
+
+    def attempt():
+        raise TryLater("over limit")
+
+    with pytest.raises(Paused, match="over limit"):
+        pacer.run(attempt)
+    assert clock.now - 1_000_000 > 79_000
+
+
 def test_runs_refused_together_count_as_one_refusal(make):
     pacer, clock = make()
     for run in [pacer.start() for _ in range(30)]:

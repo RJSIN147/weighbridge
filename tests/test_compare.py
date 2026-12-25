@@ -352,6 +352,14 @@ def test_the_daily_limit_pauses_before_it_is_exceeded(project):
     assert len(project.calls("old")) + len(project.calls("new")) == 25
 
 
+def test_what_a_refused_run_used_counts_towards_the_limit(project):
+    project.config["budget"] = {"requests_per_day": 50}
+    project.save()
+    project.behave("new", outages=1, retry_after=0, usage_when_refused={"requests": 10})
+    assert project.compare()[0] == 75
+    assert len(project.calls("old")) + len(project.calls("new")) < 25
+
+
 def test_a_crash_counts_against_the_new_version(project, capsys):
     project.behave("new", crash=True)
     code, report = project.compare()

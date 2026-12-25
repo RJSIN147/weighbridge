@@ -78,8 +78,8 @@ class Pacer:
         self._sleep = sleep or self._stopped.wait
         self._lock = threading.Lock()
         self._active: list[_Reservation] = []
-        self._costs = deque(((r, t) for _, r, t in self._used_since(clock() - DAY)), maxlen=50)
-        self._at_once: float = 1 if budget.is_set and not self._costs else math.inf
+        self._costs: deque[tuple[int, int]] = deque(maxlen=50)
+        self._at_once: float = 1 if budget.is_set else math.inf
         self._refusals = 0
         self._refused_since = 0.0
         self._held_until = 0.0
@@ -147,7 +147,7 @@ class Pacer:
                 self._refusals += 1
             # Each wait is four times as long as the one before, up to a whole minute. By
             # then, there is room again under any limit per minute.
-            wait = max(refusal.after or 0, min(MINUTE * 4.0 ** (self._refusals - 5), MINUTE))
+            wait = max(refusal.after or 0, MINUTE * 4.0 ** (min(self._refusals, 5) - 5))
             self._held_until = max(self._held_until, now + wait)
             if self._held_until - self._refused_since > self._max_wait:
                 self.stop(Outage(refusal.reason, self._held_until))

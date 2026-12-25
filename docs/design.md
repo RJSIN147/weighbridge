@@ -264,7 +264,8 @@ per model, so the runner treats calls as the scarce resource.
   the wait is too long, it saves, prints when to continue and exits.
 
 What a run costs is only known when it ends. So the first run goes alone, and later ones
-count as an average run until they end. After a refusal, every worker waits. Then one goes
+count as an average run until they end. Each comparison finds this out again, since the last
+one may have been about another agent. After a refusal, every worker waits. Then one goes
 first again, and each run that gets through lets one more start. The waits grow from a
 quarter of a second to a minute, and the comparison pauses if nothing gets through for
 `max_wait_seconds`.

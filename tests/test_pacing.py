@@ -43,7 +43,7 @@ class Provider:
 
     def __init__(self, clock, limit):
         self.clock, self.limit = clock, limit
-        self.left, self.at = float(limit), 0.0
+        self.left, self.at = float(limit), clock.now
         self.lock = threading.Lock()
         self.refused = 0
 
@@ -59,8 +59,9 @@ class Provider:
         self.clock.sleep(1)
 
 
-def minutes_for(store, *, runs, requests, limit, workers, budget):
+def minutes_for(store, *, runs, requests, limit, workers, budget, start=0.0):
     clock = Time(workers)
+    clock.now = start
     provider = Provider(clock, limit)
     settings = BudgetConfig(requests_per_minute=limit) if budget else BudgetConfig()
     pacer = Pacer(settings, store, max_wait=120, clock=clock, sleep=clock.sleep)
@@ -84,7 +85,7 @@ def minutes_for(store, *, runs, requests, limit, workers, budget):
         thread.start()
     for thread in threads:
         thread.join(timeout=20)
-    return clock.now / 60, provider.refused
+    return (clock.now - start) / 60, provider.refused
 
 
 @pytest.mark.parametrize(
@@ -99,3 +100,12 @@ def test_agents_that_need_several_requests_get_through(tmp_path, requests, limit
     assert took < 1.8 * shortest
     took, _ = minutes_for(Store(tmp_path / "b.db"), budget=False, **scenario)
     assert took < 4.5 * shortest
+
+
+def test_refusals_of_an_earlier_session_do_not_mislead_the_next_one(tmp_path):
+    """They were saved as runs of one request each, which made a run look cheap."""
+    store = Store(tmp_path / "a.db")
+    scenario = {"runs": 24, "requests": 5, "limit": 10, "workers": 4}
+    minutes_for(store, budget=False, **scenario)
+    took, refused = minutes_for(store, budget=True, start=5 * 3600, **scenario)
+    assert (refused, took < 1.8 * 11) == (0, True)

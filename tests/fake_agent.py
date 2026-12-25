@@ -35,7 +35,7 @@ if plan.get("outages"):
             "retryable": True,
             "retry_after": plan["retry_after"],
         }
-        print(json.dumps({"error": error}))
+        print(json.dumps({"error": error, "usage": plan.get("usage_when_refused", {})}))
         sys.exit()
 
 rng = random.Random(f"{plan.get('seed', 0)}:{case}:{number}")
