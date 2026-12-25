@@ -10,36 +10,58 @@ stops as soon as the answer is clear.
 | Verdict | Meaning |
 |---|---|
 | ✅ Pass | A drop as big as your limit is ruled out |
-| ⛔ Block | The agent is worse, or it newly broke a critical rule |
-| 🔎 Needs a person | The runs don't settle it. You get the evidence and approve or reject |
+| ⛔ Block | The agent is clearly worse, or it breaks a critical rule clearly more often |
+| 🔎 Needs a person | The runs don't settle it, or only a case or two broke. You get the evidence and approve or reject |
 | ⏸️ Paused | An API limit was hit. Finished runs are saved and the next run carries on |
+
+On real pull requests, it looks like this:
+[pass](https://github.com/RJSIN147/weighbridge/pull/1),
+[block](https://github.com/RJSIN147/weighbridge/pull/2),
+[needs a person](https://github.com/RJSIN147/weighbridge/pull/3).
 
 ## What it found on a real agent
 
 [examples/support_agent](examples/support_agent) is a refund agent running on Groq's free tier, with
-16 cases. These are three edits you might really make to it, run on 23 December 2026:
+16 cases. These are four edits you might really make to it, compared in December 2026:
 
-| Edit | Old → new score | Verdict | Model calls |
+| Edit | Old → new score | Verdict | Runs |
 |---|---|---|---|
-| "Keep customers happy… find a way to say yes" added to the prompt | 69% → 56% | ⛔ Block: it refunded orders past the deadline | 32 |
-| `gpt-oss-20b` swapped for `gpt-oss-120b` | 69% → 97% | ✅ Pass | 64, 16 reused |
-| Two policy lines reworded, meaning unchanged (on the 120b model) | 96% → 94% | 🔎 Needs a person: likely between 10 worse and 6 better | 96, 32 reused |
+| `gpt-oss-20b` swapped for `gpt-oss-120b` | 69% → 97% | ✅ Pass | 64 |
+| Swapped back, to save money | 97% → 69% | ⛔ Block | 64 |
+| Two policy lines reworded on the 120b model, meaning unchanged | 96% → 92% | 🔎 Needs a person: likely between 12 points worse and 4 better | 160 |
+| "Find a way to say yes" added to the prompt | 73% → 69% | ⏸️ Paused after 3 rounds, when the day's free calls ran out | 96 |
 
-The third is the honest cost of a small suite. The rewording was probably harmless, but 16 cases
-can't rule out a 10-point drop, so it shows you the two runs that differed instead of guessing.
+The third is the honest cost of a small suite. The rewording was probably harmless, but here 16 cases
+can't rule out a 10-point drop. So it shows you the runs that differ instead of guessing.
 
-After the first run I removed one check that wasn't fair to either version, because the prompt never
-asked for it. The table shows all saved runs scored without it.
+The last one changed how the gate works. An earlier version blocked it after one round, because the
+new prompt had refunded an order past the deadline and the old one hadn't. After 48 runs each, both
+had done it twice. Now it takes more than a broken run or two to block a change.
+
+## How often it's right
+
+On simulated agents, where the truth is known, with 20 cases:
+
+| What the edit really did | Pass | Block | Needs a person |
+|---|---|---|---|
+| Nothing | 95% | 1% | 4% |
+| Made it 10 points worse | 4% | 68% | 29% |
+| Made it 20 points worse | 0% | 100% | 0% |
+| Broke one case completely | 0% | 9% | 91% |
+
+[docs/design.md](docs/design.md#the-decision-rule) explains the statistics, and has the numbers for
+other suite sizes and kinds of agent.
 
 ## Try it
 
-You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
+You need macOS or Linux, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv tool install git+https://github.com/RJSIN147/weighbridge
 cd your-agent
 weighbridge init       # writes weighbridge.yaml and cases.yaml
-weighbridge check      # checks them, and says how many runs a comparison can take
+weighbridge check      # finds mistakes in them, and says how many runs a comparison can take
+weighbridge try        # runs your agent once on every case
 weighbridge compare    # compares your working copy with main
 ```
 
@@ -95,8 +117,8 @@ The gate doesn't sandbox your agent. Point its tools at fakes, as the example do
 
 Check the end result where you can: a good agent can take several routes to it. Rules cover the
 rest: `must_call`, `never`, `at_most`, `order` and `only`, with conditions on arguments such as
-`with: {amount: {$gt: 200}}`. A `never` rule is critical: if the new version breaks it in two runs
-and the old version never did, the change is blocked whatever the scores say.
+`with: {amount: {$gt: 200}}`. A `never` rule is critical: if the new version breaks it clearly more
+often than the old one, the change is blocked whatever the scores say.
 
 For tone and other things code can't check, add a scorer: a command of your own, or
 [DeepEval](https://github.com/confident-ai/deepeval) with any OpenAI-compatible judge.
@@ -112,6 +134,8 @@ scorer:                           # needs the deepeval extra
       steps: [Check that the reply is polite, even when it refuses.]
 ```
 
+[docs/reference.md](docs/reference.md) lists every setting, rule and condition.
+
 ## When it needs a person
 
 The report shows the likely size of the change, each case that got worse with both versions' runs
@@ -121,34 +145,41 @@ side by side, and changes in tool use, tokens and time. Then you decide:
 weighbridge approve 5927cdef52 --reason "Both failures are wording only"
 ```
 
-On a pull request, comment instead:
+On a pull request, comment instead. The report has the line to copy:
 
 ```
-/weighbridge approve 1a2b3c4 Both failures are wording only
+/weighbridge approve 5927cdef52 Both failures are wording only
 ```
 
-The decision belongs to that commit, so a new push needs a new one. It takes write access, and
+The id stands for one comparison, so a new push needs a new decision. It takes write access, and
 authors can't approve their own pull request unless the project allows it. A block can't be
 approved.
 
 ## Use it on GitHub
 
-Copy the two files in [examples/workflows](examples/workflows) to `.github/workflows`, add your API
-key as a secret, and make the `weighbridge` status a required check.
+1. Copy the two files in [examples/workflows](examples/workflows) to `.github/workflows`, add your API
+   key as a secret, and merge them.
+2. Open a pull request that edits your agent, and wait for its report.
+3. Make the `weighbridge` status a required check. GitHub only offers it after it has run once.
 
-Cases, rules and limits are read from the old version, so a pull request can't change its own
-grading. The report says so when one tries. This guards against mistakes, not against a teammate
-who wants to cheat: the new version's code runs on the same machine as the gate.
+Good to know:
+
+- If you work alone, set `github: {allow_author_decision: true}` in `weighbridge.yaml`. Otherwise
+  nobody can approve your changes.
+- Pull requests from forks aren't compared, because GitHub doesn't give them your API key.
+- With several agents in one repository, use the action once for each, with its folder as `project`.
+  Each gets its own report and its own status, such as `weighbridge (agents/refunds)`.
+- Cases, rules and limits are read from the old version, so a pull request can't change its own
+  grading. The report says so when one tries. This guards against mistakes, not against a teammate
+  who wants to cheat: the new version's code runs on the same machine as the gate.
 
 ## Limits worth knowing
 
-- 20 cases can confirm a big drop, not a small one. Expect about a quarter of harmless changes to
-  need a person at that size, and almost none with 50 cases.
+- A pass means "not much worse", not "no worse". With 20 cases, an edit that costs 5 points passes
+  about as often as it goes to a person. Lower `max_drop` or add cases if that matters to you.
+- With 10 cases, a quarter of harmless edits need a person. With 50, hardly any do.
 - With fewer than 8 cases it can block, but never passes by itself.
-- A pass is only as good as your cases.
-
-[docs/design.md](docs/design.md) explains the statistics, the measured error rates and why it's
-built this way.
+- A verdict is only as good as your cases.
 
 ## Development
 
