@@ -7,22 +7,12 @@ import shlex
 import shutil
 import subprocess
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import (
-    CONFIG_NAME,
-    AgentConfig,
-    Config,
-    ConfigError,
-    digest,
-    files_named_in,
-    hash_files,
-    list_files,
-    load_config,
-)
-from .process import child_env
+from .config import CONFIG_NAME, AgentConfig, Config, ConfigError, load_config
+from .hashing import digest, files_named_in, hash_files, list_files
+from .process import child_env, run_git
 
 DATA_FOLDER = ".weighbridge"
 NO_AGENT = "none"
@@ -185,14 +175,8 @@ def _name(file: Path, root: Path) -> str:
     return file.relative_to(root).as_posix()
 
 
-def _run_git(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    # A checkout for the gate is no reason to run the project's git hooks.
-    command = ["git", "-c", "core.hooksPath=/dev/null", *args]
-    return subprocess.run(command, cwd=cwd, env=child_env(), capture_output=True, text=True)
-
-
 def _git(*args: str, cwd: Path) -> str:
-    done = _run_git(args, cwd)
+    done = run_git(args, cwd)
     if done.returncode:
         raise ConfigError(done.stderr.strip() or f"git {args[0]} failed")
     return done.stdout.strip()
@@ -203,7 +187,7 @@ def _find_commit(ref: str, project: Path) -> tuple[str | None, str]:
     if ref.startswith("-"):
         return None, ""
     try:
-        done = _run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], project)
+        done = run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], project)
     except FileNotFoundError:
         return None, "git isn't installed"
     return done.stdout.strip() or None, done.stderr.strip()
@@ -217,7 +201,7 @@ def _checkout(commit: str, project: Path) -> Path:
         # An agent may have changed its files, and an interrupted checkout lacks some. Both
         # paths are given, so that git can't mistake the project itself for the checkout.
         paths = [f"--git-dir={target / '.git'}", f"--work-tree={target}"]
-        if _run_git([*paths, "checkout", "--force", "--detach", commit], target).returncode == 0:
+        if run_git([*paths, "checkout", "--force", "--detach", commit], target).returncode == 0:
             return inside
     shutil.rmtree(target, ignore_errors=True)
     # Forced twice, because git keeps the place of an interrupted checkout locked.

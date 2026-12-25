@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -25,6 +26,12 @@ NOT_FOR_CHILDREN = {"GITHUB_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"
 def child_env() -> dict[str, str]:
     """The environment for agents, scorers and git."""
     return {name: value for name, value in os.environ.items() if name not in NOT_FOR_CHILDREN}
+
+
+def run_git(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    # A checkout for the gate is no reason to run the project's git hooks.
+    command = ["git", "-c", "core.hooksPath=/dev/null", *args]
+    return subprocess.run(command, cwd=cwd, env=child_env(), capture_output=True, text=True)
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,7 @@ from typing import Literal, NamedTuple, TypeVar
 
 from .budget import Pacer, Paused, TryLater
 from .checks import read_expected_files, run_checks
-from .config import BudgetConfig, Case, ConfigError, Suite, digest
+from .config import BudgetConfig, Case, ConfigError, Suite
 from .decide import (
     BrokenRule,
     CaseScores,
@@ -28,6 +28,7 @@ from .decide import (
     settle,
     suspects,
 )
+from .hashing import digest
 from .process import ProcessGroup
 from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
 from .scorers import build_scorer

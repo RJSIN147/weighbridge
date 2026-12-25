@@ -295,7 +295,7 @@ at fakes, which is also the only way to check the end result.
 | Module | Job |
 |---|---|
 | `config` | Read and check the YAML files |
-| `versions` | Turn a git ref or folder into something runnable, with a content hash |
+| `versions`, `hashing` | Turn a git ref or folder into something runnable, and tell when it changed |
 | `protocol` | The JSON exchanged with the agent |
 | `runner`, `budget`, `process` | Run rounds, retry, pace, pause, time out |
 | `store` | SQLite: runs, scores, comparisons, decisions |
