@@ -159,12 +159,6 @@ def test_the_examples_in_the_reference_are_valid(tmp_path):
         assert [name for name in model.model_fields if f"{name}:" not in text] == []
 
 
-def test_a_missing_old_version_comes_with_a_suggestion(tmp_path, capsys):
-    write(tmp_path)
-    assert main(["--project", str(tmp_path), "compare"]) == 2
-    assert "--baseline HEAD~1" in capsys.readouterr().err
-
-
 def test_hashes_change_only_for_what_matters(tmp_path):
     before = load_suite(write(tmp_path))
     after = load_suite(

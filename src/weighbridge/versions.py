@@ -61,6 +61,12 @@ def data_folder(project: Path) -> Path:
     return folder
 
 
+def usual_baseline(project: Path) -> str:
+    """The branch that changes are merged into, if nobody says what to compare with."""
+    usual = ("main", "master", "origin/main", "origin/master")
+    return next((name for name in usual if _find_commit(name, project)), usual[0])
+
+
 def resolve(spec: str, project: Path, other: Version | None = None) -> Version:
     """Find the version called `spec`: a git ref, or else a folder. `./main` is always a folder.
 
@@ -70,13 +76,11 @@ def resolve(spec: str, project: Path, other: Version | None = None) -> Version:
     """
     if not spec.strip():
         raise ConfigError("the name of a version is empty. Does it come from a variable?")
-    commit, problem = _find_commit(spec, project)
+    commit = _find_commit(spec, project)
     folder = _checkout(commit, project) if commit else (project / spec).resolve()
     if not commit and not folder.is_dir():
-        raise ConfigError(
-            f"{spec!r} is neither a git ref nor a folder."
-            f" Say what to compare with, for example: --baseline HEAD~1\n{problem}".strip()
-        )
+        advice = _what_to_compare_with(project)
+        raise ConfigError(f"{spec!r} is neither a git ref nor a folder. {advice}")
     if (folder / CONFIG_NAME).exists():
         try:
             config = load_config(folder)
@@ -209,15 +213,29 @@ def _git(*args: str, cwd: Path) -> str:
     return done.stdout.strip()
 
 
-def _find_commit(ref: str, project: Path) -> tuple[str | None, str]:
-    """The commit that a ref stands for, or None and what git says about it."""
+def _find_commit(ref: str, project: Path) -> str | None:
     if ref.startswith("-"):
-        return None, ""
+        return None
     try:
         done = run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], project)
     except FileNotFoundError:
-        return None, "git isn't installed"
-    return done.stdout.strip() or None, done.stderr.strip()
+        return None
+    return done.stdout.strip() or None
+
+
+def _what_to_compare_with(project: Path) -> str:
+    try:
+        in_git = run_git(["rev-parse", "--git-dir"], project).returncode == 0
+    except FileNotFoundError:
+        return "Git isn't installed, so name the folder with the old version: --baseline ../before"
+    if not in_git:
+        return (
+            f"{project} isn't in a git repository, so name the folder with the old version:"
+            " --baseline ../before"
+        )
+    if not _find_commit("HEAD", project):
+        return "Nothing is committed here yet. Commit the agent first, then edit it"
+    return "Say what to compare with, for example: --baseline HEAD~1"
 
 
 def _checkout(commit: str, project: Path) -> Path:

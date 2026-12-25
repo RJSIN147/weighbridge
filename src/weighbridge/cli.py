@@ -41,6 +41,7 @@ from .versions import (
     resolve,
     run_setup,
     unwatched_changes,
+    usual_baseline,
 )
 
 EXIT_CODES = {"pass": 0, "unchanged": 0, "first": 0, "block": 1, "review": 3, "paused": 75}
@@ -117,7 +118,9 @@ def _parser() -> argparse.ArgumentParser:
     attempt.set_defaults(run=_try)
 
     compare = commands.add_parser("compare", help="compare two versions of the agent")
-    compare.add_argument("--baseline", default="main", help="old version: git ref or folder")
+    compare.add_argument(
+        "--baseline", help="old version: git ref or folder (default: main, or else master)"
+    )
     compare.add_argument("--candidate", default=".", help="new version: git ref or folder")
     compare.add_argument(
         "--grade-with",
@@ -255,14 +258,15 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> int:
-    baseline, candidate = _resolve_both(args.baseline, args.candidate, project)
+    old = args.baseline if args.baseline is not None else usual_baseline(project)
+    baseline, candidate = _resolve_both(old, args.candidate, project)
     suite, grading_edited, old_files_problem = _choose_suite(baseline, candidate, args.grade_with)
     if not baseline.has_agent:
         report = _first_report(suite, baseline, candidate, store)
     elif baseline.fingerprint == candidate.fingerprint and not args.force:
         unwatched = unwatched_changes(baseline, candidate)
         report = skipped_report("unchanged", suite, baseline, candidate, unwatched=unwatched)
-        if not unwatched:
+        if not unwatched and args.baseline is None:
             hint = "If you already committed the edit, add: --baseline HEAD~1"
             print(hint, file=sys.stderr)
     else:

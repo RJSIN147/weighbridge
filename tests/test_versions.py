@@ -150,7 +150,28 @@ def test_a_version_that_does_not_exist_is_a_problem(repo, capsys, baseline, mess
 
 def test_outside_git_the_message_says_so(project, capsys):
     assert project.run("compare", "--candidate=new") == 2
-    assert "not a git repository" in capsys.readouterr().err
+    assert "isn't in a git repository, so name the folder" in capsys.readouterr().err
+
+
+def test_what_to_compare_with_if_nothing_is_said(repo, capsys):
+    git(repo.root, "branch", "-m", "master")
+    repo.behave(".", note="x")
+    assert repo.compare()[0] == 0
+    assert "Comparing master (" in capsys.readouterr().err
+    git(repo.root, "branch", "-m", "trunk")
+    assert repo.compare()[0] == 2
+    assert "for example: --baseline HEAD~1" in capsys.readouterr().err
+    shutil.rmtree(repo.root / ".git")
+    git(repo.root, "init", "-b", "main")
+    assert repo.compare()[0] == 2
+    assert "Nothing is committed here yet" in capsys.readouterr().err
+
+
+def test_the_hint_about_an_unchanged_agent_fits_what_was_asked(repo, capsys):
+    repo.compare()
+    assert "add: --baseline HEAD~1" in capsys.readouterr().err
+    repo.compare("--baseline=main")
+    assert "HEAD~1" not in capsys.readouterr().err
 
 
 def test_your_own_worktrees_and_hooks_are_left_alone(repo, tmp_path):
