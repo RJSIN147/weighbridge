@@ -194,8 +194,9 @@ The details that matter:
 - **More cases, more bad luck.** The proof needed to call a case broken grows with
   the number of cases, or large suites would raise a false alarm every time.
 
-With fewer than 8 cases the gate can block, but never passes by itself. Cases that
-the old version never passes don't count, since they can't show a drop.
+With fewer than 8 cases the gate never passes a change by itself. Cases that the old
+version never passes don't count, since they can't show a drop, unless the new version is
+clearly better. Below 3 cases it can't block for the scores either.
 
 ### How often is it right?
 
@@ -206,7 +207,7 @@ is pass / block / person, then the average number of runs, both versions togethe
 | Change | 10 cases | 20 cases | 50 cases |
 |---|---|---|---|
 | None | 73 / 0 / 26% (121) | 95 / 1 / 4% (164) | 99 / 0 / 1% (239) |
-| 1 case in 10 flips, either way | 43 / 5 / 52% (105) | 35 / 9 / 56% (170) | 8 / 4 / 88% (298) |
+| 1 case in 10 flips, either way | 46 / 5 / 50% (105) | 35 / 9 / 56% (170) | 8 / 4 / 88% (298) |
 | 5 points worse, within the limit | 21 / 11 / 68% (147) | 42 / 15 / 43% (253) | 76 / 11 / 13% (456) |
 | 10 points worse | 3 / 50 / 47% (136) | 4 / 68 / 29% (215) | 5 / 78 / 17% (372) |
 | 20 points worse | 0 / 94 / 6% (91) | 0 / 100 / 0% (113) | 0 / 100 / 0% (202) |

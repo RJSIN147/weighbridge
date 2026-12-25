@@ -117,6 +117,14 @@ def test_cases_that_always_fail_do_not_count_towards_a_pass():
     assert "only ever passes 7 of 20 cases" in decision.reason
 
 
+def test_a_clear_improvement_passes_however_bad_the_old_version_was():
+    cases = suite((9, [0] * 4, [1] * 4), (3, [1] * 4, [1] * 4))
+    assert final(cases).verdict == Verdict.PASS
+    # But not if it also broke one of the few cases that used to work.
+    cases = suite((9, [0] * 4, [1] * 4), (2, [1] * 4, [1] * 4), (1, [1] * 4, [0] * 4))
+    assert final(cases).verdict == Verdict.REVIEW
+
+
 def broke(old, new, runs=40):
     """`old` and `new` say how many runs of case-0, case-1… broke the rule."""
     return [
