@@ -62,7 +62,13 @@ still count, so the gate has to know exactly which files ran:
   an old version without an agent, and then any change passed.
 - If the agent's files change while it runs, the comparison stops. Runs of the new files
   would otherwise be saved as runs of the old ones, and count in later comparisons too.
-- A link counts for what it points to, and a submodule for its commit.
+- A link counts for what it points to. A repository inside the agent's folder, such as a
+  submodule, counts for its commit and for anything in it that isn't committed.
+- Both versions get the same environment, so a variable can't differ between them. A `.env`
+  that is in git isn't loaded for that reason. The new version's settings used to reach the
+  old version too, and a change of the model in there passed.
+- What `setup` does to a checkout is undone when the checkout is put right. Then it runs
+  again.
 - Files that an agent writes into its own folder have to be ignored by git, or left out
   of `agent.paths`.
 

@@ -6,15 +6,17 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .config import CONFIG_NAME, AgentConfig, Config, ConfigError, load_config
 from .hashing import digest, files_named_in, hash_files, list_files
-from .process import child_env, run_git
+from .process import child_env, read_end, run_git
 
 DATA_FOLDER = ".weighbridge"
+SETUP_DONE = "setup-done"
 NO_AGENT = "none"
 KEEP_CHECKOUTS = 5
 
@@ -103,6 +105,16 @@ def unwatched_changes(old: Version, new: Version) -> list[str]:
     return sorted(name for name in before | after if before.get(name) != after.get(name))
 
 
+def files_not_in_git(version: Version) -> list[str]:
+    """Files of a working copy's agent that no commit has yet."""
+    if version.commit:
+        return []
+    root, config = version.root, version.config
+    known = set(list_files(root, tracked_only=True))
+    files = [file for group in _agent_files(root, config, None).values() for file in group]
+    return [_name(file, root) for file in files if file not in known]
+
+
 def check_unedited(version: Version) -> None:
     """Fail if the agent's files changed after we found this version.
 
@@ -121,29 +133,39 @@ def check_unedited(version: Version) -> None:
     )
 
 
-def run_setup(version: Version) -> None:
-    """Run the version's setup command, unless it was the last one to run in this folder."""
+def run_setup(version: Version) -> Version:
+    """Run the version's setup command, unless it was the last one to run in this folder.
+
+    Returns the version as it is now. What setup adds to a working copy is part of it.
+    """
     if not version.agent.setup:
-        return
+        return version
     # Kept in the folder that it's about, so that it's gone when the folder is.
-    marker = data_folder(version.root) / "setup-done"
+    marker = data_folder(version.root) / SETUP_DONE
     if marker.exists() and marker.read_text() == version.fingerprint:
-        return
+        return version
     marker.unlink(missing_ok=True)
-    try:
-        done = subprocess.run(
-            shlex.split(version.agent.setup),
-            cwd=version.root,
-            env=child_env(),
-            capture_output=True,
-            text=True,
-        )
-    except OSError as error:
-        raise ConfigError(f"can't run the setup command of {version.label}: {error}") from error
-    if done.returncode:
-        problem = (done.stderr.strip() or done.stdout.strip())[-2000:]
-        raise ConfigError(f"setup failed for {version.label}:\n{problem}")
+    # A file instead of a pipe, which a server that setup starts would keep open.
+    with tempfile.TemporaryFile() as log:
+        try:
+            done = subprocess.run(
+                shlex.split(version.agent.setup),
+                cwd=version.root,
+                env=child_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+            )
+        except OSError as error:
+            raise ConfigError(f"can't run the setup command of {version.label}: {error}") from error
+        if done.returncode:
+            problem = read_end(log).strip()[-2000:]
+            raise ConfigError(f"setup failed for {version.label}:\n{problem}")
+    if not version.commit:
+        now = _fingerprint(version.root, version.config, None)
+        version = replace(version, fingerprint=now, found_at=time.time())
     marker.write_text(version.fingerprint)
+    return version
 
 
 def _fingerprint(root: Path, config: Config, commit: str | None) -> str:
@@ -177,7 +199,7 @@ def _grading_files(root: Path, config: Config) -> set[Path]:
 
 
 def _name(file: Path, root: Path) -> str:
-    return file.relative_to(root).as_posix()
+    return file.relative_to(root).as_posix().encode(errors="replace").decode()
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -202,7 +224,7 @@ def _checkout(commit: str, project: Path) -> Path:
     """Check a commit out inside the data folder, leaving the working copy alone."""
     target = data_folder(project) / "versions" / commit
     inside = target / _git("rev-parse", "--show-prefix", cwd=project)
-    if not _restore(target, commit):
+    if not _restore(target, commit, inside):
         shutil.rmtree(target, ignore_errors=True)
         # Forced twice, because git keeps the place of an interrupted checkout locked.
         _git("worktree", "add", "--detach", "--force", "--force", str(target), commit, cwd=project)
@@ -214,11 +236,14 @@ def _checkout(commit: str, project: Path) -> Path:
     return inside
 
 
-def _restore(target: Path, commit: str) -> bool:
+def _restore(target: Path, commit: str, project: Path) -> bool:
     """Undo what an agent did to an earlier checkout, or what an interruption left undone."""
     if not (target / ".git").exists():
         return False
     # Both paths are given, so that git can't mistake the project itself for the checkout.
     paths = [f"--git-dir={target / '.git'}", f"--work-tree={target}"]
+    if run_git([*paths, "diff", "--quiet", "HEAD"], target).returncode:
+        # Some of this may be the work of setup, which then has to run again.
+        (project / DATA_FOLDER / SETUP_DONE).unlink(missing_ok=True)
     done = run_git([*paths, "checkout", "--force", "--detach", commit], target)
     return done.returncode == 0

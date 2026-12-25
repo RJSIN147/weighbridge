@@ -14,11 +14,11 @@ Commands don't run in a shell. If yours needs `&&`, `~` or `$HOME`, put it in `s
 version: 1
 
 agent:
-  command: python agent.py     # started in the version's own folder
+  command: python3 agent.py    # started in the version's own folder
   setup: uv sync               # run once per version before anything else
   paths: [agent.py, prompts]   # the agent's files; edits elsewhere don't start a comparison
                                # (default: every file in this folder that git doesn't ignore)
-  env: [AGENT_MODEL]           # variables whose values also count as part of the agent
+  env: [AGENT_TEMPERATURE]     # variables it reads; saved runs don't count for another value
   timeout_seconds: 120         # a run that takes longer counts as failed
 
 cases: cases.yaml              # or a list, or a pattern such as cases/*.yaml
@@ -50,6 +50,14 @@ github:
 Each version is started the way its own `agent` section says. `budget` and `runner` are read from the
 new version. Everything else comes from the old one, so that a change can't loosen its own grading. To
 use the new version's cases and limits anyway, add `--grade-with candidate`.
+
+Both versions get the same environment variables. So keep what you want to compare, such as the
+model's name, in a file and not in a variable. API keys can be in a `.env` file: the nearest one is
+loaded, from this folder up to the top of the repository, without replacing variables that are set. A
+`.env` that is in git isn't loaded, because each version has its own. Your agent has to read that.
+
+What `setup` adds to your working copy counts as part of the agent, unless git ignores it. So commit
+lock files, and let git ignore build folders.
 
 The gate learns what a run costs from the `usage` in your agent's answers. Without that, each run
 counts as one request. Without a `budget`, runs only slow down after the provider has refused some,

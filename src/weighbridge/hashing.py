@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shlex
 from collections.abc import Collection, Iterable
 from pathlib import Path
@@ -54,13 +53,15 @@ def hash_tree(path: Path) -> str:
 def hash_files(files: Iterable[Path], root: Path, *, follow: bool = True) -> str:
     result = hashlib.sha256()
     for file in files:
-        name = file.relative_to(root).as_posix() if file != root else file.name
+        name = os.fsencode(file.relative_to(root) if file != root else file.name)
         if file.is_symlink() or not file.is_file() or not os.access(file, os.R_OK):
-            content = _stand_in(file, follow).encode()
-            result.update(f"{name}\0{len(content)}\0".encode() + content)
+            content = os.fsencode(_stand_in(file, follow))
+            result.update(name + f"\0{len(content)}\0".encode() + content)
             continue
+        if os.access(file, os.X_OK):
+            name += b"\0can be started"
         with file.open("rb") as stream:
-            result.update(f"{name}\0{os.fstat(stream.fileno()).st_size}\0".encode())
+            result.update(name + f"\0{os.fstat(stream.fileno()).st_size}\0".encode())
             # In parts, because an agent's folder can hold files bigger than the memory.
             while part := stream.read(1 << 20):
                 result.update(part)
@@ -78,10 +79,26 @@ def _stand_in(file: Path, follow: bool) -> str:
             files = _known_to_git(target, tracked_only=False)
         return f"{file.readlink()} {hash_files(files, target, follow=False)}"
     if file.is_dir():
-        # Git lists a submodule as a single entry. Its commit says what is in it.
-        status = _from_git(["submodule", "status", "--", file.name], file.parent)
-        return " ".join(re.findall(r"[0-9a-f]{40,}", status))
+        return _repository(file)
     return "missing or unreadable"
+
+
+def _repository(folder: Path) -> str:
+    """What is in a submodule or another repository, which git lists as a single entry."""
+    if not (folder / ".git").exists():
+        # A submodule that nobody fetched. Its commit is known all the same.
+        entry = _from_git(["ls-files", "--stage", "--", folder.name], folder.parent)
+        return entry.split()[1] if entry else ""
+    commit = _from_git(["rev-parse", "HEAD"], folder).strip()
+    files = _known_to_git(folder, tracked_only=False)
+    new = len(files) > len(_known_to_git(folder, tracked_only=True))
+    if new or _from_git(["diff", "--name-only", "HEAD"], folder):
+        return f"{commit} and {hash_files(files, folder)}"
+    return commit
+
+
+def in_git(file: Path) -> bool:
+    return bool(_from_git(["ls-files", "--", file.name], file.parent))
 
 
 def _known_to_git(folder: Path, tracked_only: bool) -> list[Path]:
@@ -118,4 +135,6 @@ def walk(folder: Path, skip: Collection[str] = IGNORED) -> list[Path]:
 
 def files_named_in(command: str, root: Path) -> dict[str, Path]:
     """The scripts a command mentions."""
-    return {part: root / part for part in shlex.split(command) if (root / part).is_file()}
+    parts = shlex.split(command)
+    # Unlike Path.is_file(), this is fine with a part that is too long for a file name.
+    return {part: root / part for part in parts if os.path.isfile(root / part)}

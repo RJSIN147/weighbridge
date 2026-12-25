@@ -33,7 +33,7 @@ from .process import ProcessGroup
 from .protocol import AgentError, AgentResult, ProtocolError, Usage, build_request, parse_result
 from .scorers import build_scorer
 from .store import Run, RunKey, RunStatus, Score, Store
-from .versions import Version, check_unedited, run_setup
+from .versions import Version, check_unedited
 
 Side = Literal["baseline", "candidate"]
 SIDES: tuple[Side, Side] = ("baseline", "candidate")
@@ -130,7 +130,6 @@ class Comparison:
 
     def try_once(self) -> Tried:
         """Run the old version once on every case. A comparison reuses these runs."""
-        self._set_up()
         try:
             with self._gentle_interrupts():
                 self._run_round(1, self._suite.cases, ["baseline"])
@@ -140,14 +139,7 @@ class Comparison:
             raise Paused("stopped by you") from None
         return Tried({case: sides["baseline"] for case, sides in scored.items()}, self._fresh)
 
-    def _set_up(self) -> None:
-        for version in self._versions.values():
-            if version.agent.setup:
-                self._on_progress(f"setting up {version.label}")
-            run_setup(version)
-
     def run(self) -> Outcome:
-        self._set_up()
         collected: Collected = {case.id: {side: [] for side in SIDES} for case in self._suite.cases}
         rounds = 0
         decision: Decision | None = None

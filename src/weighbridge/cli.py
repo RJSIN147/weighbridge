@@ -20,6 +20,7 @@ from . import __version__
 from .budget import Paused
 from .config import CONFIG_NAME, ConfigError, Suite, load_config, load_suite
 from .decide import MIN_CASES_TO_PASS, Decision, Verdict, can_pass
+from .dotenv import load_env_file
 from .evidence import (
     Report,
     build_report,
@@ -32,7 +33,15 @@ from .redact import redact
 from .report import for_terminal, points, render, render_try
 from .runner import Comparison, NothingWorks, Tried
 from .store import PersonDecision, Store
-from .versions import NoConfig, Version, data_folder, resolve, unwatched_changes
+from .versions import (
+    NoConfig,
+    Version,
+    data_folder,
+    files_not_in_git,
+    resolve,
+    run_setup,
+    unwatched_changes,
+)
 
 EXIT_CODES = {"pass": 0, "unchanged": 0, "first": 0, "block": 1, "review": 3, "paused": 75}
 EXIT_PROBLEM = 2
@@ -193,10 +202,10 @@ def _take_turns(project: Path) -> Iterator[Store]:
 
 def _try(args: argparse.Namespace) -> int:
     project = args.project.resolve()
-    _load_env_file(project)
+    load_env_file(project)
     try:
         with _take_turns(project) as store:
-            version = resolve(args.version, project)
+            version = _set_up(resolve(args.version, project))
             suite = load_suite(version.root)
             tried = _run_once(suite, version, store)
     except Paused as paused:
@@ -210,6 +219,12 @@ def _try(args: argparse.Namespace) -> int:
     )
     print(for_terminal(text))
     return 0
+
+
+def _set_up(version: Version) -> Version:
+    if version.agent.setup:
+        Progress()(f"setting up {version.label}")
+    return run_setup(version)
 
 
 def _run_once(suite: Suite, version: Version, store: Store) -> Tried:
@@ -229,7 +244,7 @@ def _compare(args: argparse.Namespace) -> int:
         # If this ends early, nobody should take an older report for its result.
         args.json.unlink(missing_ok=True)
     project = args.project.resolve()
-    _load_env_file(project)
+    load_env_file(project)
     try:
         with _take_turns(project) as store:
             return _compare_versions(args, project, store)
@@ -252,6 +267,13 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
             print(hint, file=sys.stderr)
     else:
         print(f"Comparing {baseline.label} with {candidate.label}", file=sys.stderr)
+        baseline, candidate = _set_up(baseline), _set_up(candidate)
+        if new_files := files_not_in_git(candidate):
+            print(
+                f"Part of the agent, although they aren't in git: {', '.join(new_files[:10])}."
+                " If that's wrong, let git ignore them, or list the agent's files in agent.paths.",
+                file=sys.stderr,
+            )
         comparison = Comparison(
             suite, baseline, candidate, store, on_round=_print_round, on_progress=Progress()
         )
@@ -277,6 +299,7 @@ def _compare_versions(args: argparse.Namespace, project: Path, store: Store) -> 
 def _first_report(suite: Suite, baseline: Version, candidate: Version, store: Store) -> Report:
     """There is nothing to compare with yet, but a broken agent or case still shows."""
     print(f"No old version to compare with. Running {candidate.label} once", file=sys.stderr)
+    candidate = _set_up(candidate)
     try:
         tried = _run_once(suite, candidate, store)
     except Paused as paused:
@@ -442,20 +465,6 @@ def _github_decision(args: argparse.Namespace) -> int:
 
     print(handle_comment(allow_author))
     return 0
-
-
-def _load_env_file(project: Path) -> None:
-    """Load the nearest `.env`, without replacing anything already set."""
-    for folder in (project, *project.parents):
-        path = folder / ".env"
-        if path.is_file():
-            for line in path.read_text().splitlines():
-                name, equals, value = line.strip().removeprefix("export ").partition("=")
-                if equals and name.isidentifier():
-                    os.environ.setdefault(name, value.strip().strip("'\""))
-            return
-        if (folder / ".git").exists():
-            return
 
 
 if __name__ == "__main__":

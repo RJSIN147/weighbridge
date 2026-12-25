@@ -31,7 +31,14 @@ def child_env() -> dict[str, str]:
 def run_git(args: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     # A checkout for the gate is no reason to run the project's git hooks.
     command = ["git", "-c", "core.hooksPath=/dev/null", *args]
-    return subprocess.run(command, cwd=cwd, env=child_env(), capture_output=True, text=True)
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        env=child_env(),
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",  # a file's name can be any bytes
+    )
 
 
 @dataclass(frozen=True)
@@ -95,7 +102,7 @@ class ProcessGroup:
             if self._closed:
                 raise Stopped
             seconds = time.monotonic() - started
-            return Finished(process.returncode, _end(out), _end(err), seconds, timed_out)
+            return Finished(process.returncode, read_end(out), read_end(err), seconds, timed_out)
 
     def kill_all(self) -> None:
         with self._lock:
@@ -104,7 +111,7 @@ class ProcessGroup:
                 _kill(process)
 
 
-def _end(file: IO[bytes]) -> str:
+def read_end(file: IO[bytes]) -> str:
     file.seek(max(0, file.seek(0, os.SEEK_END) - MAX_OUTPUT))
     return file.read().decode(errors="replace")
 
