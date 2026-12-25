@@ -31,9 +31,20 @@ def test_points_near_the_limit_show_which_side_they_are_on(value, text):
 
 
 def test_redact_hides_secrets_but_not_ordinary_settings():
-    env = {"API_KEY": "abcdefgh", "LONG_TOKEN": "abcdefgh-more", "HOME": "/users/me", "MY_KEY": "x"}
-    text = redact("abcdefgh-more and abcdefgh in /users/me x", env)
-    assert text == "[hidden] and [hidden] in /users/me x"
+    env = {
+        "API_KEY": "abcdefgh",
+        "LONG_TOKEN": "abcdefgh-more",
+        "MY_KEY": "x",
+        "HOME": "/users/maria",
+        "PWD": "/users/maria/shop",
+        "OLDPWD": "/users/maria",
+        "GIT_AUTHOR_NAME": "Maria Lopez",
+        "AUTHORIZATION": "Bearer abc",
+        "BASIC_AUTH": "maria:hunter2",
+    }
+    text = "abcdefgh-more abcdefgh x /users/maria/shop Maria Lopez Bearer abc maria:hunter2"
+    expected = "[hidden] [hidden] x /users/maria/shop Maria Lopez [hidden] [hidden]"
+    assert redact(text, env) == expected
 
 
 def test_redact_hides_secrets_by_any_usual_name_and_line_by_line():
