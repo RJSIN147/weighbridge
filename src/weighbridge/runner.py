@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, NamedTuple, TypeVar
 
-from .budget import Pacer, Paused, TryLater
+from .budget import DAY, Pacer, Paused, TryLater
 from .checks import read_expected_files, run_checks
 from .config import BudgetConfig, Case, ConfigError, Suite
 from .decide import (
@@ -121,7 +121,8 @@ class Comparison:
         # The budget is about the agent's provider, which may not be the judge's.
         self._judge_pacer = Pacer(BudgetConfig(), max_wait=settings.max_wait_seconds)
         self._limits = suite.config.limits.to_limits()
-        self._not_before = time.time() - settings.reuse_days * 86400
+        self._not_before = time.time() - settings.reuse_days * DAY
+        store.forget_runs_before(min(self._not_before, time.time() - 30 * DAY))
         self._fresh = 0
         self._interrupted = False
         self._failed_in_a_row: list[RunKey] = []

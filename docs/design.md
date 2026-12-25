@@ -236,7 +236,8 @@ per model, so the runner treats calls as the scarce resource.
 - Ctrl-C and SIGTERM stop the round, save what finished and exit as paused.
 - Re-running a comparison gives the same answer. You can't get a lucky pass by
   pressing the button again.
-- Saved runs expire after 7 days, because hosted models change.
+- Saved runs expire after 7 days, because hosted models change. After 30 days they are
+  deleted.
 - The runner paces itself to the configured limits per minute and per day. If
   the wait is too long, it saves, prints when to continue and exits.
 

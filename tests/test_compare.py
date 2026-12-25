@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import sqlite3
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -381,6 +382,24 @@ def test_the_old_version_is_reused_for_the_next_change(project):
     _, report = project.compare()
     assert len(project.calls("old")) == 36
     assert report["fresh_runs"] == 36
+
+
+def test_saved_runs_expire_and_are_deleted_in_the_end(project):
+    def days_pass(days):
+        with sqlite3.connect(project.root / ".weighbridge" / "weighbridge.db") as database:
+            database.execute("UPDATE runs SET created = created - ?", (days * 86400,))
+            return database.execute("SELECT count(*) FROM runs").fetchone()[0]
+
+    project.behave("new", note="x")
+    assert project.compare()[1]["fresh_runs"] == 72
+    days_pass(6)
+    assert project.compare()[1]["fresh_runs"] == 0
+    days_pass(2)
+    assert project.compare()[1]["fresh_runs"] == 72
+    assert days_pass(31) == 72
+    project.behave("new", note="y")
+    project.compare()
+    assert days_pass(0) == 72  # not 108
 
 
 def test_another_time_limit_repeats_only_the_runs_it_would_change(project):
