@@ -3,9 +3,10 @@
 A pull request gate for AI agents. You edit a prompt, swap a model or change a tool, and
 Weighbridge answers one question: **did this change make the agent worse?**
 
-Agents give different answers to the same input, so one run before and one run after can't tell a
-bad change from bad luck. Weighbridge runs both versions on the same cases, a round at a time, and
-stops as soon as the answer is clear.
+Agents give different answers to the same input. Even over the 500 tasks of a benchmark, the same
+agent's score [differs by 2 to 6 points](https://arxiv.org/abs/2602.07150) between runs. So one run
+before and one run after can't tell a bad change from bad luck. Weighbridge runs both versions on
+the same cases, a round at a time, and stops as soon as the answer is clear.
 
 | Verdict | Meaning |
 |---|---|
@@ -168,15 +169,17 @@ Good to know:
 - A pull request that doesn't touch your agent passes without any runs, and gets no comment. List the
   agent's files in `agent.paths`, or everything in its folder counts. Don't filter by `paths:` in the
   workflow instead: GitHub would wait forever for a required check that never runs.
-- Pull requests from forks aren't compared, because GitHub doesn't give them your API key.
+- Pull requests from forks aren't compared, because GitHub doesn't give them your API key. To compare
+  one, read its code first. Then push it to a branch of your own and open a pull request from there.
 - If a comparison pauses, run the job again once the limit allows it. The report says when, and links
   to the page. It carries on where it stopped.
 - With several agents in one repository, give each a job of its own, with its folder as `project`.
   Each gets its own report and its own status, such as `weighbridge (agents/refunds)`.
 - Cases, rules and limits are read from the old version, so a pull request can't change its own
-  grading. The report says so when one tries. If a change needs new cases, merge those first. This
-  guards against mistakes, not against a teammate who wants to cheat: the new version's code runs on
-  the same machine as the gate.
+  grading. The report says so when one tries. If a change needs new cases, merge those first. To
+  choose who can approve such changes, list `cases.yaml` and `weighbridge.yaml` in `CODEOWNERS`.
+- All this guards against mistakes, not against a teammate who wants to cheat: the new version's code
+  runs on the same machine as the gate.
 
 ## Limits worth knowing
 

@@ -307,7 +307,8 @@ A pull request must not be able to change its own grading. Cases, rules, scorer
 and limits come from the old version. The report says so if the pull request
 edits them. Only the `agent` section, which says how to start the agent, and the
 provider's limits come from the new version. To change the cases, merge that
-first, or compare locally with `--grade-with candidate`.
+first, or compare locally with `--grade-with candidate`. Nothing compares a change
+that only edits the cases, so someone should read it. `CODEOWNERS` can ask for that.
 
 There is one exception. If the old version's files have a mistake, the new ones are
 used and the report says why. Otherwise the pull request that repairs them could never
