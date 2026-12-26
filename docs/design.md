@@ -147,8 +147,8 @@ Three earlier versions of this rule were wrong:
 - The first blocked on one broken run, the second on two if the old version had none.
   Real runs showed the problem. A friendlier prompt for the example agent was blocked for
   refunding an order it shouldn't have. With more runs, the old prompt turned out to do
-  that just as often: 2 of 48 runs each. In a simulation of that agent, one harmless edit
-  in six was blocked this way.
+  that just as often: 3 times in 80 runs, against 2 in 80. In a simulation of that agent,
+  one harmless edit in six was blocked this way.
 - The third looked at the broken runs only, and not at how many there could have been. It
   took six against none, so with 5 rounds a rule about one case could never block, even if
   the new version broke it every time.

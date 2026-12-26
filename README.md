@@ -34,14 +34,19 @@ You can open this one and two others here:
 | `gpt-oss-20b` swapped for `gpt-oss-120b` | 69% → 97% | ✅ Pass | 64 |
 | Swapped back, to save money | 97% → 69% | ⛔ Block | 64 |
 | Two policy lines reworded on the 120b model, meaning unchanged | 96% → 92% | 🔎 Needs a person: likely between 12 points worse and 4 better | 160 |
-| "Find a way to say yes" added to the prompt | 73% → 69% | ⏸️ Paused after 3 rounds, when the day's free calls ran out | 96 |
+| "Find a way to say yes" added to the prompt | 74% → 69% | 🔎 Needs a person: likely between 18 points worse and 8 better | 160 |
 
 The third is the honest cost of a small suite. The rewording was probably harmless, but here 16 cases
 can't rule out a 10-point drop. So it shows you the runs that differ instead of guessing.
 
 The last one changed how the gate works. An earlier version blocked it after one round, because the
-new prompt had refunded an order past the deadline and the old one hadn't. After 48 runs each, both
-had done it twice. Now it takes more than a broken run or two to block a change.
+new prompt had refunded an order past the deadline and the old one hadn't. After 80 runs each, the old
+one had done it three times and the new one twice. Now it takes more than a broken run or two to
+block a change. This comparison also ran out of free calls, paused, and carried on a day later.
+
+As a check, the 120b version was also compared with itself. After 80 runs on each side the scores were
+96% and 91%, a drop that looks real but can only be luck or a change at the provider. The gate didn't
+block it. It said the likely range was 12 points worse to 2 better, and asked for a person.
 
 ## How often it's right
 

@@ -13,7 +13,8 @@ These are real comparisons from December 2026. Your scores will differ a little.
 | `bigger-model` | Swaps gpt-oss-20b for gpt-oss-120b | 69% → 97% | Pass after 2 rounds |
 | `bigger-model cheaper-model` | Goes back to the cheaper model | 97% → 69% | Block after 2 rounds |
 | `bigger-model reworded` | Says two policy lines in other words | 96% → 92% | Needs a person after 5 rounds |
-| `kinder` | Tells the agent to find a way to say yes | 73% → 69% | Still open after 3 rounds, when the day's calls ran out |
+| `kinder` | Tells the agent to find a way to say yes | 74% → 69% | Needs a person after 5 rounds |
+| `bigger-model`, compared with itself | Nothing | 96% → 91% | Needs a person after 5 rounds |
 
 ```sh
 ../try_change.sh support_agent bigger-model
